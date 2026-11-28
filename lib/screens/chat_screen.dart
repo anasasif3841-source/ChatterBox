@@ -1,0 +1,1037 @@
+
+import 'dart:typed_data';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:image_picker/image_picker.dart';
+
+import '../services/chat_service.dart';
+import 'group_info_screen.dart';
+
+class ChatScreen extends StatefulWidget {
+  final String chatId;
+  final String otherUserId;
+  final String otherUserName;
+  final bool isGroupChat;
+
+  const ChatScreen({
+    super.key,
+    required this.chatId,
+    required this.otherUserId,
+    required this.otherUserName,
+    this.isGroupChat = false,
+  });
+
+  @override
+  State<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends State<ChatScreen> {
+  final ChatService _chatService = ChatService();
+  final TextEditingController _messageController =
+      TextEditingController();
+  final ScrollController _scrollController = ScrollController();
+  final ImagePicker _imagePicker = ImagePicker();
+
+  final List<QueryDocumentSnapshot<Map<String, dynamic>>>
+      _olderMessages = [];
+
+  final Set<String> _readRequestIds = {};
+
+  DocumentSnapshot<Map<String, dynamic>>? _lastDocument;
+
+  Uint8List? _selectedImageBytes;
+
+  bool _isSending = false;
+  bool _isLoadingOlder = false;
+  bool _hasMoreMessages = true;
+  bool _isTyping = false;
+  bool _isPickingImage = false;
+
+  String? _replyMessageId;
+  String? _replyMessageText;
+  String? _replySenderName;
+
+  String get _currentUserId =>
+      FirebaseAuth.instance.currentUser?.uid ?? '';
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_handleScroll);
+  }
+
+  @override
+  void dispose() {
+    if (_isTyping) {
+      _chatService.setTyping(
+        chatId: widget.chatId,
+        isTyping: false,
+      );
+    }
+
+    _messageController.dispose();
+    _scrollController.removeListener(_handleScroll);
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _handleScroll() {
+    if (!_scrollController.hasClients ||
+        _isLoadingOlder ||
+        !_hasMoreMessages) {
+      return;
+    }
+
+    if (_scrollController.position.pixels >=
+        _scrollController.position.maxScrollExtent - 200) {
+      _loadOlderMessages();
+    }
+  }
+
+  Future<void> _loadOlderMessages() async {
+    if (_lastDocument == null ||
+        _isLoadingOlder ||
+        !_hasMoreMessages) {
+      return;
+    }
+
+    setState(() {
+      _isLoadingOlder = true;
+    });
+
+    try {
+      final older = await _chatService.loadOlderMessages(
+        chatId: widget.chatId,
+        lastDocument: _lastDocument!,
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        _olderMessages.addAll(older);
+
+        if (older.isNotEmpty) {
+          _lastDocument = older.last;
+        }
+
+        if (older.length < 30) {
+          _hasMoreMessages = false;
+        }
+      });
+
+      _markMessagesAsRead(older);
+    } catch (e) {
+      debugPrint('Older messages loading error: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isLoadingOlder = false;
+        });
+      }
+    }
+  }
+
+  void _markMessagesAsRead(
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> messages,
+  ) {
+    for (final message in messages) {
+      final data = message.data();
+
+      if (data['senderId'] == _currentUserId) continue;
+      if (_readRequestIds.contains(message.id)) continue;
+
+      _readRequestIds.add(message.id);
+
+      _chatService.markMessageAsRead(
+        chatId: widget.chatId,
+        messageId: message.id,
+      ).catchError((error) {
+        _readRequestIds.remove(message.id);
+        debugPrint('Read receipt update failed: $error');
+      });
+    }
+  }
+
+  Future<void> _pickImage() async {
+    if (_isPickingImage) return;
+
+    setState(() {
+      _isPickingImage = true;
+    });
+
+    try {
+      final XFile? image = await _imagePicker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 75,
+        maxWidth: 1200,
+      );
+
+      if (image == null || !mounted) return;
+
+      final bytes = await image.readAsBytes();
+
+      if (!mounted) return;
+
+      setState(() {
+        _selectedImageBytes = bytes;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Image selection failed: $e'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isPickingImage = false;
+        });
+      }
+    }
+  }
+
+  Widget _buildImagePreview() {
+    if (_selectedImageBytes == null) {
+      return const SizedBox.shrink();
+    }
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: Colors.grey.shade100,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Image.memory(
+              _selectedImageBytes!,
+              width: 75,
+              height: 75,
+              fit: BoxFit.cover,
+            ),
+          ),
+          const SizedBox(width: 12),
+          const Expanded(
+            child: Text(
+              'Image selected',
+              style: TextStyle(
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          IconButton(
+            onPressed: () {
+              setState(() {
+                _selectedImageBytes = null;
+              });
+            },
+            icon: const Icon(
+              Icons.close,
+              color: Colors.red,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _sendMessage() async {
+    final message = _messageController.text.trim();
+
+    if (message.isEmpty || _isSending) return;
+
+    setState(() {
+      _isSending = true;
+    });
+
+    try {
+      await _chatService.sendMessage(
+        chatId: widget.chatId,
+        message: message,
+        replyTo: _replyMessageId,
+        replyText: _replyMessageText,
+      );
+
+      _messageController.clear();
+
+      if (!mounted) return;
+
+      setState(() {
+        _replyMessageId = null;
+        _replyMessageText = null;
+        _replySenderName = null;
+      });
+
+      if (_isTyping) {
+        await _chatService.setTyping(
+          chatId: widget.chatId,
+          isTyping: false,
+        );
+        _isTyping = false;
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Message sending failed: $e'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isSending = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _handleTyping(String value) async {
+    final typingNow = value.trim().isNotEmpty;
+
+    if (typingNow == _isTyping) return;
+
+    _isTyping = typingNow;
+
+    try {
+      await _chatService.setTyping(
+        chatId: widget.chatId,
+        isTyping: typingNow,
+      );
+    } catch (e) {
+      debugPrint('Typing status update failed: $e');
+    }
+  }
+
+  void _startReply(
+    QueryDocumentSnapshot<Map<String, dynamic>> messageDoc,
+  ) {
+    final data = messageDoc.data();
+    final senderId = data['senderId']?.toString() ?? '';
+    final messageText = data['text']?.toString() ?? '';
+
+    setState(() {
+      _replyMessageId = messageDoc.id;
+      _replyMessageText = messageText;
+      _replySenderName = senderId == _currentUserId
+          ? 'You'
+          : widget.isGroupChat
+              ? 'Member'
+              : widget.otherUserName;
+    });
+  }
+
+  Future<void> _showMessageOptions(
+    QueryDocumentSnapshot<Map<String, dynamic>> messageDoc,
+  ) async {
+    final data = messageDoc.data();
+    final isMe = data['senderId'] == _currentUserId;
+
+    await showModalBottomSheet(
+      context: context,
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.reply),
+                title: const Text('Reply'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _startReply(messageDoc);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.emoji_emotions_outlined),
+                title: const Text('React'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _showReactions(messageDoc.id);
+                },
+              ),
+              if (isMe)
+                ListTile(
+                  leading: const Icon(
+                    Icons.delete_outline,
+                    color: Colors.red,
+                  ),
+                  title: const Text(
+                    'Delete message',
+                    style: TextStyle(color: Colors.red),
+                  ),
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _confirmDeleteMessage(messageDoc.id);
+                  },
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _showReactions(String messageId) async {
+    const emojis = ['👍', '❤️', '😂', '😮', '😢', '🔥'];
+
+    await showModalBottomSheet(
+      context: context,
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: emojis.map((emoji) {
+                return IconButton(
+                  onPressed: () async {
+                    Navigator.pop(sheetContext);
+
+                    try {
+                      await _chatService.toggleReaction(
+                        chatId: widget.chatId,
+                        messageId: messageId,
+                        emoji: emoji,
+                      );
+                    } catch (e) {
+                      if (!mounted) return;
+
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Reaction failed: $e'),
+                        ),
+                      );
+                    }
+                  },
+                  icon: Text(
+                    emoji,
+                    style: const TextStyle(fontSize: 27),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _confirmDeleteMessage(String messageId) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Delete message?'),
+          content: const Text(
+            'Are you sure you want to delete this message?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text(
+                'Delete',
+                style: TextStyle(color: Colors.red),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true) return;
+
+    try {
+      await _chatService.deleteMessage(
+        chatId: widget.chatId,
+        messageId: messageId,
+      );
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Message deletion failed: $e'),
+        ),
+      );
+    }
+  }
+
+  Widget _buildTypingIndicator(Map<String, dynamic> chatData) {
+    final typing = Map<String, dynamic>.from(
+      chatData['typing'] ?? {},
+    );
+
+    final typingMembers = typing.entries
+        .where(
+          (entry) =>
+              entry.key != _currentUserId &&
+              entry.value == true,
+        )
+        .map((entry) => entry.key)
+        .toList();
+
+    if (typingMembers.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final typingText = widget.isGroupChat
+        ? typingMembers.length == 1
+            ? 'A member is typing...'
+            : '${typingMembers.length} members are typing...'
+        : '${widget.otherUserName} is typing...';
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Text(
+          typingText,
+          style: const TextStyle(
+            color: Colors.grey,
+            fontSize: 12,
+            fontStyle: FontStyle.italic,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMessageBubble(
+    QueryDocumentSnapshot<Map<String, dynamic>> messageDoc,
+  ) {
+    final data = messageDoc.data();
+    final senderId = data['senderId']?.toString() ?? '';
+    final messageText = data['text']?.toString() ?? '';
+    final isMe = senderId == _currentUserId;
+
+    final readBy = List<String>.from(data['readBy'] ?? []);
+
+    final hasBeenRead = widget.isGroupChat
+        ? readBy.any((uid) => uid != _currentUserId)
+        : readBy.contains(widget.otherUserId);
+
+    final replyText = data['replyText']?.toString();
+
+    final reactions = Map<String, dynamic>.from(
+      data['reactions'] ?? {},
+    );
+
+    final reactionCounts = <String, int>{};
+
+    for (final emoji in reactions.values) {
+      final key = emoji.toString();
+      reactionCounts[key] = (reactionCounts[key] ?? 0) + 1;
+    }
+
+    return Align(
+      alignment: isMe
+          ? Alignment.centerRight
+          : Alignment.centerLeft,
+      child: GestureDetector(
+        onLongPress: () => _showMessageOptions(messageDoc),
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 290),
+          margin: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 4,
+          ),
+          padding: const EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: 10,
+          ),
+          decoration: BoxDecoration(
+            color: isMe ? Colors.blue : Colors.grey.shade200,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (widget.isGroupChat && !isMe)
+                FutureBuilder<
+                    DocumentSnapshot<Map<String, dynamic>>>(
+                  future: FirebaseFirestore.instance
+                      .collection('users')
+                      .doc(senderId)
+                      .get(),
+                  builder: (context, snapshot) {
+                    final senderName =
+                        snapshot.data?.data()?['name']?.toString() ??
+                            'Member';
+
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(
+                        senderName,
+                        style: const TextStyle(
+                          color: Colors.blue,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              if (replyText != null && replyText.isNotEmpty)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 7),
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: isMe
+                        ? Colors.white.withValues(alpha: 0.15)
+                        : Colors.black.withValues(alpha: 0.06),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border(
+                      left: BorderSide(
+                        color: isMe ? Colors.white : Colors.blue,
+                        width: 3,
+                      ),
+                    ),
+                  ),
+                  child: Text(
+                    replyText,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: isMe ? Colors.white70 : Colors.black54,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              Text(
+                messageText,
+                style: TextStyle(
+                  color: isMe ? Colors.white : Colors.black87,
+                  fontSize: 15,
+                ),
+              ),
+              if (reactionCounts.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 5,
+                  children: reactionCounts.entries.map((entry) {
+                    return Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isMe
+                            ? Colors.white.withValues(alpha: 0.18)
+                            : Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        '${entry.key} ${entry.value}',
+                        style: TextStyle(
+                          color: isMe ? Colors.white : Colors.black87,
+                          fontSize: 12,
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ],
+              const SizedBox(height: 5),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _formatTime(data['createdAt']),
+                    style: TextStyle(
+                      color: isMe ? Colors.white70 : Colors.black54,
+                      fontSize: 10,
+                    ),
+                  ),
+                  if (isMe) ...[
+                    const SizedBox(width: 5),
+                    Icon(
+                      hasBeenRead ? Icons.done_all : Icons.done,
+                      size: 14,
+                      color: hasBeenRead
+                          ? Colors.lightBlueAccent
+                          : Colors.white70,
+                    ),
+                    if (widget.isGroupChat && readBy.length > 1) ...[
+                      const SizedBox(width: 3),
+                      Text(
+                        '${readBy.length - 1}',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 10,
+                        ),
+                      ),
+                    ],
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _formatTime(dynamic timestamp) {
+    if (timestamp is Timestamp) {
+      final date = timestamp.toDate();
+      final hour = date.hour % 12 == 0 ? 12 : date.hour % 12;
+      final minute = date.minute.toString().padLeft(2, '0');
+      final period = date.hour >= 12 ? 'PM' : 'AM';
+
+      return '$hour:$minute $period';
+    }
+
+    return 'Sending...';
+  }
+
+  String _formatLastSeen(dynamic timestamp) {
+    if (timestamp is! Timestamp) {
+      return 'Last seen recently';
+    }
+
+    final date = timestamp.toDate();
+    final now = DateTime.now();
+
+    final hour = date.hour % 12 == 0 ? 12 : date.hour % 12;
+    final minute = date.minute.toString().padLeft(2, '0');
+    final period = date.hour >= 12 ? 'PM' : 'AM';
+
+    if (date.year == now.year &&
+        date.month == now.month &&
+        date.day == now.day) {
+      return 'Last seen today at $hour:$minute $period';
+    }
+
+    return 'Last seen ${date.day}/${date.month}/${date.year}';
+  }
+
+  Widget _buildReplyPreview() {
+    if (_replyMessageId == null) {
+      return const SizedBox.shrink();
+    }
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: Colors.blue.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(10),
+        border: const Border(
+          left: BorderSide(color: Colors.blue, width: 3),
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Replying to ${_replySenderName ?? 'Member'}',
+                  style: const TextStyle(
+                    color: Colors.blue,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  _replyMessageText ?? '',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 13),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            onPressed: () {
+              setState(() {
+                _replyMessageId = null;
+                _replyMessageText = null;
+                _replySenderName = null;
+              });
+            },
+            icon: const Icon(Icons.close),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              widget.otherUserName,
+              style: const TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 17,
+              ),
+            ),
+            if (widget.isGroupChat)
+              const Text(
+                'Group Chat',
+                style: TextStyle(fontSize: 11),
+              )
+            else
+              StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                stream: FirebaseFirestore.instance
+                    .collection('users')
+                    .doc(widget.otherUserId)
+                    .snapshots(),
+                builder: (context, snapshot) {
+                  final userData = snapshot.data?.data();
+
+                  if (userData == null) {
+                    return const Text(
+                      'Private Chat',
+                      style: TextStyle(fontSize: 11),
+                    );
+                  }
+
+                  final isOnline = userData['isOnline'] == true;
+                  final lastSeen = userData['lastSeen'];
+
+                  return Text(
+                    isOnline
+                        ? 'Online'
+                        : _formatLastSeen(lastSeen),
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: isOnline
+                          ? Colors.lightGreenAccent
+                          : Colors.white70,
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+        backgroundColor: Colors.blue,
+        foregroundColor: Colors.white,
+        actions: [
+          if (widget.isGroupChat)
+            IconButton(
+              tooltip: 'Group Information',
+              icon: const Icon(Icons.info_outline),
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => GroupInfoScreen(
+                      chatId: widget.chatId,
+                    ),
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: StreamBuilder<
+                QuerySnapshot<Map<String, dynamic>>>(
+              stream: _chatService.getMessages(widget.chatId),
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return const Center(
+                    child: Text('Unable to load messages.'),
+                  );
+                }
+
+                if (snapshot.connectionState ==
+                        ConnectionState.waiting &&
+                    !snapshot.hasData) {
+                  return const Center(
+                    child: CircularProgressIndicator(),
+                  );
+                }
+
+                final liveMessages = snapshot.data?.docs ?? [];
+
+                if (liveMessages.isNotEmpty &&
+                    _olderMessages.isEmpty) {
+                  _lastDocument = liveMessages.last;
+                }
+
+                final allMessages = [
+                  ...liveMessages,
+                  ..._olderMessages,
+                ];
+
+                final uniqueMessages =
+                    <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+
+                for (final message in allMessages) {
+                  uniqueMessages[message.id] = message;
+                }
+
+                final messages = uniqueMessages.values.toList();
+
+                _markMessagesAsRead(messages);
+
+                return Column(
+                  children: [
+                    Expanded(
+                      child: messages.isEmpty
+                          ? const Center(
+                              child: Text(
+                                'No messages yet. Say hello!',
+                                style: TextStyle(color: Colors.grey),
+                              ),
+                            )
+                          : ListView.builder(
+                              controller: _scrollController,
+                              reverse: true,
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 12,
+                              ),
+                              itemCount: messages.length,
+                              itemBuilder: (context, index) {
+                                return _buildMessageBubble(
+                                  messages[index],
+                                );
+                              },
+                            ),
+                    ),
+                    if (_isLoadingOlder)
+                      const Padding(
+                        padding: EdgeInsets.all(8),
+                        child: SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                          ),
+                        ),
+                      ),
+                    StreamBuilder<
+                        DocumentSnapshot<Map<String, dynamic>>>(
+                      stream: _chatService.getTypingStatus(
+                        widget.chatId,
+                      ),
+                      builder: (context, typingSnapshot) {
+                        if (!typingSnapshot.hasData) {
+                          return const SizedBox.shrink();
+                        }
+
+                        return _buildTypingIndicator(
+                          typingSnapshot.data!.data() ?? {},
+                        );
+                      },
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+          SafeArea(
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+              decoration: BoxDecoration(
+                color: Theme.of(context).scaffoldBackgroundColor,
+                border: Border(
+                  top: BorderSide(color: Colors.grey.shade300),
+                ),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildReplyPreview(),
+                  _buildImagePreview(),
+                  Row(
+                    children: [
+                      IconButton(
+                        tooltip: 'Select image',
+                        onPressed:
+                            _isPickingImage ? null : _pickImage,
+                        icon: _isPickingImage
+                            ? const SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.image_outlined,
+                                color: Colors.blue,
+                                size: 28,
+                              ),
+                      ),
+                      Expanded(
+                        child: TextField(
+                          controller: _messageController,
+                          minLines: 1,
+                          maxLines: 5,
+                          onChanged: _handleTyping,
+                          decoration: InputDecoration(
+                            hintText: 'Type a message...',
+                            filled: true,
+                            fillColor: Colors.grey.shade100,
+                            contentPadding:
+                                const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 10,
+                            ),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(25),
+                              borderSide: BorderSide.none,
+                            ),
+                          ),
+                          onSubmitted: (_) => _sendMessage(),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      CircleAvatar(
+                        backgroundColor: Colors.blue,
+                        child: IconButton(
+                          onPressed:
+                              _isSending ? null : _sendMessage,
+                          icon: _isSending
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(
+                                  Icons.send,
+                                  color: Colors.white,
+                                  size: 20,
+                                ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
