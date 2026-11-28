@@ -216,7 +216,11 @@ build/app/outputs/flutter-apk/app-release.apk
 - Improve notification navigation.
 - Complete final testing on Android devices.
 - Add further user interface improvements.
+## 🎥 Demo Video
 
+Watch the 2–3 minute demonstration of ChatterBox:
+
+[▶ Watch ChatterBox Demo Video](https://drive.google.com/file/d/1ioEAd5Q9vbOGzyN0HnAxt2hzqlmvWu_u/view?usp=sharing)
 ## Author
 
 **Muhammad Anas**
