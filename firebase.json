@@ -1,3 +1,4 @@
+
 {
   "flutter": {
     "platforms": {
@@ -22,6 +23,9 @@
       }
     }
   },
+  "firestore": {
+    "rules": "firestore.rules"
+  },
   "functions": [
     {
       "source": "functions",
@@ -35,5 +39,11 @@
         "*.local"
       ]
     }
-  ]
+  ],
+  "emulators": {
+    "firestore": {
+      "host": "127.0.0.1",
+      "port": 8081
+    }
+  }
 }

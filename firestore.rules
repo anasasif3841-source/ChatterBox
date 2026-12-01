@@ -1,0 +1,302 @@
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // AUTHENTICATION
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isSelf(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    // CHAT HELPERS
+    function chatPath(chatId) {
+      return /databases/$(database)/documents/chats/$(chatId);
+    }
+
+    function chatExists(chatId) {
+      return exists(chatPath(chatId));
+    }
+
+    function isMember(chatId) {
+      return signedIn()
+        && chatExists(chatId)
+        && request.auth.uid in get(chatPath(chatId)).data.members;
+    }
+
+    function isGroupAdmin() {
+      return signedIn()
+        && resource.data.type == 'group'
+        && request.auth.uid in resource.data.admins;
+    }
+
+    function validMembers(data) {
+      return data.members is list
+        && data.members.size() >= 2
+        && data.members.size() <= 100
+        && request.auth.uid in data.members;
+    }
+
+    function validGroupState(data) {
+      return data.members is list
+        && data.admins is list
+        && data.members.size() >= 1
+        && data.admins.size() >= 1
+        && data.admins.hasOnly(data.members);
+    }
+
+    // PRIVATE USER DATA
+    // Only the account owner can access their private document.
+    match /users/{userId} {
+      allow read: if isSelf(userId);
+
+      allow create: if isSelf(userId)
+        && request.resource.data.uid == userId
+        && request.resource.data.keys().hasOnly([
+          'uid',
+          'email',
+          'createdAt',
+          'updatedAt',
+          'fcmToken',
+          'tokenUpdatedAt'
+        ]);
+
+      allow update: if isSelf(userId)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.keys().hasOnly([
+          'uid',
+          'email',
+          'createdAt',
+          'updatedAt',
+          'fcmToken',
+          'tokenUpdatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // PUBLIC USER PROFILES
+    // Authenticated users can view public profiles.
+    // Only the profile owner can create or update their profile.
+    match /publicProfiles/{userId} {
+      allow read: if signedIn();
+
+      allow create: if isSelf(userId)
+        && request.resource.data.uid == userId
+        && request.resource.data.keys().hasOnly([
+          'uid',
+          'name',
+          'photoUrl',
+          'status',
+          'isOnline',
+          'lastSeen',
+          'createdAt',
+          'updatedAt'
+        ]);
+
+      allow update: if isSelf(userId)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.keys().hasOnly([
+          'uid',
+          'name',
+          'photoUrl',
+          'status',
+          'isOnline',
+          'lastSeen',
+          'createdAt',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // CHATS
+    match /chats/{chatId} {
+
+      // Members can read their chats.
+      // Authenticated users can check a non-existing chat before creation.
+      allow get: if signedIn()
+        && (
+          !chatExists(chatId)
+          || request.auth.uid in resource.data.members
+        );
+
+      allow list: if signedIn()
+        && request.auth.uid in resource.data.members;
+
+      // CREATE PRIVATE OR GROUP CHAT
+      allow create: if signedIn()
+        && validMembers(request.resource.data)
+        && (
+          (
+            request.resource.data.type == 'private'
+            && request.resource.data.members.size() == 2
+          )
+          ||
+          (
+            request.resource.data.type == 'group'
+            && request.resource.data.admins is list
+            && request.resource.data.admins.size() >= 1
+            && request.resource.data.admins.hasOnly(
+              request.resource.data.members
+            )
+            && request.auth.uid in request.resource.data.admins
+            && request.resource.data.createdBy == request.auth.uid
+            && request.resource.data.groupName is string
+            && request.resource.data.groupName.size() <= 60
+          )
+        );
+
+      // UPDATE CHAT
+      allow update: if signedIn()
+        && request.auth.uid in resource.data.members
+        && (
+
+          // Normal chat updates.
+          (
+            request.resource.data.members == resource.data.members
+            && request.resource.data.admins == resource.data.admins
+            && request.resource.data.diff(resource.data)
+              .affectedKeys()
+              .hasOnly([
+                'lastMessage',
+                'lastMessageAt',
+                'updatedAt',
+                'unreadCounts',
+                'typing'
+              ])
+          )
+
+          ||
+
+          // Only group admins can manage group members and settings.
+          (
+            resource.data.type == 'group'
+            && isGroupAdmin()
+            && request.resource.data.diff(resource.data)
+              .affectedKeys()
+              .hasOnly([
+                'groupName',
+                'members',
+                'admins',
+                'unreadCounts',
+                'typing',
+                'updatedAt'
+              ])
+            && validGroupState(request.resource.data)
+            && request.resource.data.groupName is string
+            && request.resource.data.groupName.size() <= 60
+          )
+
+          ||
+
+          // A member can leave a group by removing themselves.
+          (
+            resource.data.type == 'group'
+            && !(request.auth.uid in request.resource.data.members)
+            && resource.data.members.size()
+              == request.resource.data.members.size() + 1
+            && resource.data.members.hasAll(
+              request.resource.data.members
+            )
+            && request.resource.data.diff(resource.data)
+              .affectedKeys()
+              .hasOnly([
+                'members',
+                'admins',
+                'unreadCounts',
+                'typing',
+                'updatedAt'
+              ])
+            && validGroupState(request.resource.data)
+            && (
+              !(request.auth.uid in resource.data.admins)
+              ||
+              !(request.auth.uid in request.resource.data.admins)
+            )
+          )
+        );
+
+      allow delete: if isGroupAdmin();
+
+      // CHAT MESSAGES
+      match /messages/{messageId} {
+
+        // Only chat members can read messages.
+        allow read: if isMember(chatId);
+
+        // Only chat members can create their own messages.
+        allow create: if isMember(chatId)
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.type in ['text', 'image']
+          && request.resource.data.readBy is list
+          && request.auth.uid in request.resource.data.readBy
+          && (
+            (
+              request.resource.data.type == 'text'
+              && request.resource.data.text is string
+              && request.resource.data.text.size() <= 5000
+            )
+            ||
+            (
+              request.resource.data.type == 'image'
+              && request.resource.data.imageUrl is string
+              && request.resource.data.imageUrl.size() <= 2048
+              && request.resource.data.imageUrl.matches('^https://.*')
+            )
+          );
+
+        // READ RECEIPTS
+        allow update: if isMember(chatId)
+          && request.resource.data.diff(resource.data)
+            .affectedKeys().hasOnly(['readBy'])
+          && request.resource.data.readBy is list
+          && resource.data.readBy is list
+          && request.auth.uid in request.resource.data.readBy
+          && request.resource.data.readBy.hasAll(
+            resource.data.readBy
+          )
+          && request.resource.data.readBy.size()
+            <= resource.data.readBy.size() + 1;
+
+        // REACTIONS
+        allow update: if isMember(chatId)
+          && request.resource.data.diff(resource.data)
+            .affectedKeys().hasOnly(['reactions'])
+          && request.resource.data.get('reactions', {}) is map
+          && resource.data.get('reactions', {}) is map
+          && request.resource.data.get('reactions', {})
+            .diff(resource.data.get('reactions', {}))
+            .affectedKeys()
+            .hasOnly([request.auth.uid])
+          && (
+            !request.resource.data.get('reactions', {})
+              .keys().hasAny([request.auth.uid])
+            ||
+            (
+              request.resource.data.get('reactions', {})
+                .get(request.auth.uid, '') is string
+              && request.resource.data.get('reactions', {})
+                .get(request.auth.uid, '').size() <= 16
+            )
+          );
+
+        // Sender or group admin can delete messages.
+        allow delete: if isMember(chatId)
+          && (
+            resource.data.senderId == request.auth.uid
+            ||
+            (
+              get(chatPath(chatId)).data.type == 'group'
+              && request.auth.uid in get(chatPath(chatId)).data.admins
+            )
+          );
+      }
+    }
+  }
+}
+

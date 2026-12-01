@@ -216,6 +216,36 @@ build/app/outputs/flutter-apk/app-release.apk
 - Improve notification navigation.
 - Complete final testing on Android devices.
 - Add further user interface improvements.
+
+## Firestore Security Rules Testing
+
+Firestore Security Rules were tested using Firebase Emulator and
+`@firebase/rules-unit-testing`.
+
+**Test Results:**
+
+| Test Case | Result |
+|---|---|
+| Unauthenticated user cannot read private data | PASS |
+| User can read their own private data | PASS |
+| Non-member cannot read chat messages | PASS |
+| Non-member cannot create chat messages | PASS |
+| Normal group member cannot change group members | PASS |
+| Group member can read chat messages | PASS |
+
+**Summary:**
+- Total Tests: 6
+- Passed: 6
+- Failed: 0
+
+**Testing Command:**
+
+`firebase.cmd emulators:exec --only firestore --project chatterbox-10523 "node --test firestore.rules.test.mjs"`
+
+All six automated tests completed successfully.
+### Security Test Evidence
+
+![Firestore Security Tests](screenshots/firestore-tests.png)
 ## 🎥 Demo Video
 
 Watch the 2–3 minute demonstration of ChatterBox:

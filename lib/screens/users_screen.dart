@@ -180,9 +180,6 @@ class _UsersScreenState extends State<UsersScreen> {
                         ? rawName
                         : 'Unknown User';
 
-                    final email =
-                        data['email']?.toString() ?? '';
-
                     final photoUrl =
                         data['photoUrl']?.toString() ?? '';
 
@@ -220,29 +217,21 @@ class _UsersScreenState extends State<UsersScreen> {
                             fontWeight: FontWeight.bold,
                           ),
                         ),
-                        subtitle: Column(
-                          crossAxisAlignment:
-                              CrossAxisAlignment.start,
+                        subtitle: Row(
                           children: [
-                            Text(email),
-                            const SizedBox(height: 4),
-                            Row(
-                              children: [
-                                Icon(
-                                  Icons.circle,
-                                  size: 9,
-                                  color: isOnline
-                                      ? Colors.green
-                                      : Colors.grey,
-                                ),
-                                const SizedBox(width: 5),
-                                Text(
-                                  isOnline ? 'Online' : 'Offline',
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ],
+                            Icon(
+                              Icons.circle,
+                              size: 9,
+                              color: isOnline
+                                  ? Colors.green
+                                  : Colors.grey,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              isOnline ? 'Online' : 'Offline',
+                              style: const TextStyle(
+                                fontSize: 12,
+                              ),
                             ),
                           ],
                         ),
