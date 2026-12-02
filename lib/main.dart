@@ -1,5 +1,6 @@
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
@@ -15,7 +16,11 @@ Future<void> main() async {
     options: DefaultFirebaseOptions.currentPlatform,
   );
 
-  runApp(const MyApp());
+  runApp(
+    const ProviderScope(
+      child: MyApp(),
+    ),
+  );
 }
 
 class MyApp extends StatelessWidget {
@@ -83,7 +88,8 @@ class _AuthScreenState extends State<AuthScreen> {
     final password = passwordController.text;
     final name = nameController.text.trim();
 
-    if (email.isEmpty || password.isEmpty ||
+    if (email.isEmpty ||
+        password.isEmpty ||
         (!isLogin && name.isEmpty)) {
       showMessage('Please fill all required fields.');
       return;

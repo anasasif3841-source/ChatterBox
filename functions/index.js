@@ -1,6 +1,12 @@
 
-const admin = require("firebase-admin");
 const http = require("node:http");
+
+const { initializeApp, cert } = require("firebase-admin/app");
+const {
+  getFirestore,
+  FieldValue,
+} = require("firebase-admin/firestore");
+const { getMessaging } = require("firebase-admin/messaging");
 
 // Firebase credentials from Back4App Environment
 const projectId = process.env.FIREBASE_PROJECT_ID;
@@ -12,16 +18,21 @@ const privateKeyParts = [
   process.env.FIREBASE_PRIVATE_KEY_3,
 ];
 
-if (!projectId || !clientEmail || privateKeyParts.some((part) => !part)) {
+if (
+  !projectId ||
+  !clientEmail ||
+  privateKeyParts.some((part) => !part)
+) {
   console.error("Firebase credentials are missing.");
   process.exit(1);
 }
 
 const privateKey = privateKeyParts.join("").replace(/\\n/g, "\n");
 
+// Initialize Firebase Admin SDK
 try {
-  admin.initializeApp({
-    credential: admin.credential.cert({
+  initializeApp({
+    credential: cert({
       projectId,
       clientEmail,
       privateKey,
@@ -32,18 +43,25 @@ try {
   process.exit(1);
 }
 
-const db = admin.firestore();
-const messaging = admin.messaging();
+const db = getFirestore();
+const messaging = getMessaging();
 
 const PORT = process.env.PORT || 8080;
 
+// HTTP health check server
 const server = http.createServer((req, res) => {
   if (req.url === "/" || req.url === "/health") {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({
-      status: "running",
-      service: "ChatterBox Notification Server",
-    }));
+    res.writeHead(200, {
+      "Content-Type": "application/json",
+    });
+
+    res.end(
+      JSON.stringify({
+        status: "running",
+        service: "ChatterBox Notification Server",
+      })
+    );
+
     return;
   }
 
@@ -55,20 +73,37 @@ server.listen(PORT, "0.0.0.0", () => {
   console.log(`ChatterBox server running on port ${PORT}`);
 });
 
+// Prevent duplicate notifications during this server session
 let firstSnapshotReceived = false;
+const processedMessagePaths = new Set();
 
 const unsubscribe = db.collectionGroup("messages").onSnapshot(
   async (snapshot) => {
     if (!firstSnapshotReceived) {
       firstSnapshotReceived = true;
-      console.log("Firestore listener connected successfully.");
+      console.log("Firestore message listener connected successfully.");
       return;
     }
 
-    const newMessages = snapshot.docChanges()
-      .filter((change) => change.type === "added");
+    const newMessages = snapshot.docChanges().filter(
+      (change) => change.type === "added"
+    );
 
     for (const change of newMessages) {
+      const messagePath = change.doc.ref.path;
+
+      if (processedMessagePaths.has(messagePath)) {
+        continue;
+      }
+
+      processedMessagePaths.add(messagePath);
+
+      // Keep memory usage limited
+      if (processedMessagePaths.size > 5000) {
+        const oldestPath = processedMessagePaths.values().next().value;
+        processedMessagePaths.delete(oldestPath);
+      }
+
       try {
         await sendMessageNotification(change.doc);
       } catch (error) {
@@ -81,18 +116,32 @@ const unsubscribe = db.collectionGroup("messages").onSnapshot(
   }
 );
 
+// Send notification for a new chat message
 async function sendMessageNotification(messageDoc) {
   const messageData = messageDoc.data();
 
-  if (!messageData || !messageData.senderId) return;
+  if (!messageData || !messageData.senderId) {
+    return;
+  }
 
   const chatDocRef = messageDoc.ref.parent.parent;
-  if (!chatDocRef) return;
+
+  if (!chatDocRef) {
+    return;
+  }
 
   const chatSnapshot = await chatDocRef.get();
-  if (!chatSnapshot.exists) return;
+
+  if (!chatSnapshot.exists) {
+    return;
+  }
 
   const chatData = chatSnapshot.data();
+
+  if (!chatData) {
+    return;
+  }
+
   const senderId = messageData.senderId;
   const chatId = chatSnapshot.id;
 
@@ -100,28 +149,36 @@ async function sendMessageNotification(messageDoc) {
     ? chatData.members
     : [];
 
-  const recipients = members.filter((uid) => uid !== senderId);
-  if (recipients.length === 0) return;
-
-  const senderDoc = await db.collection("users").doc(senderId).get();
-  const senderName = senderDoc.data()?.name || "Someone";
-
-  const recipientDocs = await Promise.all(
-    recipients.map((uid) => db.collection("users").doc(uid).get())
+  const recipients = members.filter(
+    (uid) => uid !== senderId
   );
 
-  const tokens = [];
-  const tokenOwners = [];
+  if (recipients.length === 0) {
+    return;
+  }
 
-  recipientDocs.forEach((doc, index) => {
-    const token = doc.data()?.fcmToken;
-    if (token) {
-      tokens.push(token);
-      tokenOwners.push(recipients[index]);
-    }
-  });
+  // Get sender profile
+  const senderDoc = await db
+    .collection("users")
+    .doc(senderId)
+    .get();
 
-  if (tokens.length === 0) return;
+  const publicSenderDoc = await db
+    .collection("publicProfiles")
+    .doc(senderId)
+    .get();
+
+  const senderName =
+    senderDoc.data()?.name ||
+    publicSenderDoc.data()?.name ||
+    "Someone";
+
+  // Get recipient accounts
+  const recipientDocs = await Promise.all(
+    recipients.map((uid) =>
+      db.collection("users").doc(uid).get()
+    )
+  );
 
   let body = messageData.text?.trim() || "";
 
@@ -129,63 +186,121 @@ async function sendMessageNotification(messageDoc) {
     body = "📷 Sent you a photo.";
   }
 
-  if (!body) body = "Sent you a message.";
-  if (body.length > 150) body = body.substring(0, 150) + "...";
+  if (!body) {
+    body = "Sent you a message.";
+  }
 
-  const response = await messaging.sendEachForMulticast({
-    tokens,
+  if (body.length > 150) {
+    body = body.substring(0, 150) + "...";
+  }
+
+  const notificationPayload = {
     notification: {
       title: senderName,
       body,
     },
+
     data: {
       chatId: String(chatId),
       senderId: String(senderId),
       type: "chat_message",
     },
+
     webpush: {
       notification: {
         icon: "/icons/Icon-192.png",
       },
+
       fcmOptions: {
         link: `/?chatId=${encodeURIComponent(chatId)}`,
       },
     },
-  });
+  };
 
-  console.log(
-    `Notifications: ${response.successCount} sent, ${response.failureCount} failed.`
-  );
+  // Send to each recipient using FID or legacy token
+  const sendTasks = recipientDocs.map(async (recipientDoc, index) => {
+    const uid = recipients[index];
 
-  const cleanupTasks = [];
+    if (!recipientDoc.exists) {
+      return;
+    }
 
-  response.responses.forEach((result, index) => {
-    if (!result.success) {
-      const code = result.error?.code;
+    const recipientData = recipientDoc.data() || {};
 
+    const fid = recipientData.fcmInstallationId;
+    const token = recipientData.fcmToken;
+
+    // Prefer FID for newly registered app instances.
+    // Keep token support for existing Android installations.
+    const target = fid
+      ? { fid }
+      : token
+        ? { token }
+        : null;
+
+    if (!target) {
+      console.log(`No notification registration found for ${uid}.`);
+      return;
+    }
+
+    try {
+      const response = await messaging.send({
+        ...notificationPayload,
+        ...target,
+      });
+
+      console.log(
+        `Notification sent to ${uid}: ${response}`
+      );
+    } catch (error) {
+      console.error(
+        `Notification failed for ${uid}:`,
+        error.message
+      );
+
+      const errorCode = error.code;
+
+      // Remove invalid FID
       if (
-        code === "messaging/registration-token-not-registered" ||
-        code === "messaging/invalid-registration-token"
+        fid &&
+        errorCode === "messaging/installation-id-not-registered"
       ) {
-        cleanupTasks.push(
-          db.collection("users").doc(tokenOwners[index]).update({
-            fcmToken: admin.firestore.FieldValue.delete(),
-          })
-        );
+        await db.collection("users").doc(uid).update({
+          fcmInstallationId: FieldValue.delete(),
+          installationIdUpdatedAt: FieldValue.delete(),
+        });
+
+        console.log(`Invalid FID removed for ${uid}.`);
       }
 
-      console.error(
-        `Notification failed for ${tokenOwners[index]}:`,
-        result.error?.message
-      );
+      // Remove invalid legacy FCM token
+      if (
+        token &&
+        (
+          errorCode === "messaging/registration-token-not-registered" ||
+          errorCode === "messaging/invalid-registration-token"
+        )
+      ) {
+        await db.collection("users").doc(uid).update({
+          fcmToken: FieldValue.delete(),
+          tokenUpdatedAt: FieldValue.delete(),
+        });
+
+        console.log(`Invalid FCM token removed for ${uid}.`);
+      }
     }
   });
 
-  await Promise.all(cleanupTasks);
+  await Promise.all(sendTasks);
 }
 
+// Graceful shutdown
 process.on("SIGTERM", () => {
-  console.log("Stopping ChatterBox server...");
+  console.log("Stopping ChatterBox notification server...");
+
   unsubscribe();
-  server.close(() => process.exit(0));
+
+  server.close(() => {
+    process.exit(0);
+  });
 });

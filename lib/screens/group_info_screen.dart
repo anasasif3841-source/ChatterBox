@@ -24,6 +24,14 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
 
   String get _uid => FirebaseAuth.instance.currentUser?.uid ?? '';
 
+  void _showError(Object error) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Operation failed: $error')),
+    );
+  }
+
   Future<void> _renameGroup(String oldName) async {
     final controller = TextEditingController(text: oldName);
 
@@ -139,7 +147,13 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
                               final data = user.data();
 
                               final name =
-                                  data['name']?.toString() ?? 'Unknown User';
+                                  data['name']?.toString().trim().isNotEmpty ==
+                                          true
+                                      ? data['name'].toString()
+                                      : 'Unknown User';
+
+                              final photoUrl =
+                                  data['photoUrl']?.toString() ?? '';
 
                               final isSelected =
                                   selectedUsers.contains(user.id);
@@ -148,20 +162,26 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
                                 value: isSelected,
                                 title: Text(name),
                                 subtitle: Text(
-                                  data['email']?.toString() ?? '',
+                                  data['status']?.toString() ?? '',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
-                                secondary: const CircleAvatar(
-                                  child: Icon(Icons.person),
+                                secondary: _buildAvatar(
+                                  name: name,
+                                  photoUrl: photoUrl,
+                                  radius: 21,
                                 ),
-                                onChanged: (value) {
-                                  setDialogState(() {
-                                    if (value == true) {
-                                      selectedUsers.add(user.id);
-                                    } else {
-                                      selectedUsers.remove(user.id);
-                                    }
-                                  });
-                                },
+                                onChanged: loading
+                                    ? null
+                                    : (value) {
+                                        setDialogState(() {
+                                          if (value == true) {
+                                            selectedUsers.add(user.id);
+                                          } else {
+                                            selectedUsers.remove(user.id);
+                                          }
+                                        });
+                                      },
                               );
                             },
                           );
@@ -173,16 +193,16 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
               ),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.pop(dialogContext),
+                  onPressed: loading
+                      ? null
+                      : () => Navigator.pop(dialogContext),
                   child: const Text('Cancel'),
                 ),
                 ElevatedButton(
                   onPressed: loading || selectedUsers.isEmpty
                       ? null
                       : () async {
-                          setDialogState(() {
-                            loading = true;
-                          });
+                          setDialogState(() => loading = true);
 
                           try {
                             await _chatService.addGroupMembers(
@@ -195,9 +215,7 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
                             }
                           } catch (e) {
                             if (dialogContext.mounted) {
-                              setDialogState(() {
-                                loading = false;
-                              });
+                              setDialogState(() => loading = false);
                             }
                             _showError(e);
                           }
@@ -313,10 +331,7 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
     }
   }
 
-  Future<bool> _confirm(
-    String title,
-    String message,
-  ) async {
+  Future<bool> _confirm(String title, String message) async {
     final result = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -338,13 +353,130 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
     return result == true;
   }
 
-  void _showError(Object error) {
-    if (!mounted) return;
+  Widget _buildAvatar({
+    required String name,
+    required String photoUrl,
+    double radius = 24,
+  }) {
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: Colors.blue.shade100,
+      backgroundImage:
+          photoUrl.startsWith('https://') ||
+                  photoUrl.startsWith('http://')
+              ? NetworkImage(photoUrl)
+              : null,
+      child: photoUrl.startsWith('https://') ||
+              photoUrl.startsWith('http://')
+          ? null
+          : Text(
+              name.isNotEmpty ? name[0].toUpperCase() : '?',
+              style: const TextStyle(
+                color: Colors.blue,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+    );
+  }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Operation failed: $error'),
-      ),
+  Widget _buildMemberTile(
+    String memberId,
+    List<String> admins,
+    bool isAdmin,
+  ) {
+    return FutureBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      future: _userService.getPublicProfile(memberId),
+      builder: (context, userSnapshot) {
+        if (userSnapshot.connectionState == ConnectionState.waiting) {
+          return const ListTile(
+            leading: CircleAvatar(
+              child: Icon(Icons.person),
+            ),
+            title: Text('Loading member...'),
+          );
+        }
+
+        final userData = userSnapshot.data?.data() ?? {};
+
+        final name = userData['name']?.toString().trim().isNotEmpty == true
+            ? userData['name'].toString()
+            : 'Unknown User';
+
+        final photoUrl = userData['photoUrl']?.toString() ?? '';
+        final memberIsAdmin = admins.contains(memberId);
+        final isCurrentUser = memberId == _uid;
+
+        return ListTile(
+          leading: _buildAvatar(
+            name: name,
+            photoUrl: photoUrl,
+          ),
+          title: Text(name),
+          subtitle: Text(
+            memberIsAdmin
+                ? 'Group Admin'
+                : userData['status']?.toString().isNotEmpty == true
+                    ? userData['status'].toString()
+                    : 'Group Member',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: isAdmin && !isCurrentUser
+              ? PopupMenuButton<String>(
+                  onSelected: (action) {
+                    if (action == 'admin') {
+                      _changeAdminStatus(
+                        memberId,
+                        name,
+                        memberIsAdmin,
+                        admins,
+                      );
+                    } else if (action == 'remove') {
+                      _removeMember(memberId, name, admins);
+                    }
+                  },
+                  itemBuilder: (context) => [
+                    PopupMenuItem<String>(
+                      value: 'admin',
+                      child: Row(
+                        children: [
+                          Icon(
+                            memberIsAdmin
+                                ? Icons.remove_moderator
+                                : Icons.admin_panel_settings,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            memberIsAdmin
+                                ? 'Remove Admin'
+                                : 'Make Admin',
+                          ),
+                        ],
+                      ),
+                    ),
+                    const PopupMenuItem<String>(
+                      value: 'remove',
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.person_remove,
+                            color: Colors.red,
+                          ),
+                          SizedBox(width: 8),
+                          Text(
+                            'Remove Member',
+                            style: TextStyle(color: Colors.red),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                )
+              : isCurrentUser
+                  ? const Text('You')
+                  : null,
+        );
+      },
     );
   }
 
@@ -388,13 +520,8 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
           final groupName =
               data['groupName']?.toString() ?? 'Unnamed Group';
 
-          final members = List<String>.from(
-            data['members'] ?? [],
-          );
-
-          final admins = List<String>.from(
-            data['admins'] ?? [],
-          );
+          final members = List<String>.from(data['members'] ?? []);
+          final admins = List<String>.from(data['admins'] ?? []);
 
           final isAdmin = admins.contains(_uid);
 
@@ -414,6 +541,7 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
               Center(
                 child: Text(
                   groupName,
+                  textAlign: TextAlign.center,
                   style: const TextStyle(
                     fontSize: 22,
                     fontWeight: FontWeight.bold,
@@ -459,102 +587,13 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
                     ),
                 ],
               ),
-              ...members.map((memberId) {
-                return FutureBuilder<
-                    DocumentSnapshot<Map<String, dynamic>>>(
-                  future: _userService.getUser(memberId),
-                  builder: (context, userSnapshot) {
-                    final userData = userSnapshot.data?.data();
-
-                    final name =
-                        userData?['name']?.toString() ?? 'Loading...';
-
-                    final email =
-                        userData?['email']?.toString() ?? '';
-
-                    final memberIsAdmin = admins.contains(memberId);
-                    final isCurrentUser = memberId == _uid;
-
-                    return ListTile(
-                      leading: CircleAvatar(
-                        backgroundColor: Colors.blue.shade100,
-                        child: Text(
-                          name.isNotEmpty && name != 'Loading...'
-                              ? name[0].toUpperCase()
-                              : '?',
-                          style: const TextStyle(
-                            color: Colors.blue,
-                          ),
-                        ),
-                      ),
-                      title: Text(name),
-                      subtitle: Text(
-                        memberIsAdmin ? 'Admin' : email,
-                      ),
-                      trailing: isAdmin && !isCurrentUser
-                          ? PopupMenuButton<String>(
-                              onSelected: (action) {
-                                if (action == 'admin') {
-                                  _changeAdminStatus(
-                                    memberId,
-                                    name,
-                                    memberIsAdmin,
-                                    admins,
-                                  );
-                                } else if (action == 'remove') {
-                                  _removeMember(
-                                    memberId,
-                                    name,
-                                    admins,
-                                  );
-                                }
-                              },
-                              itemBuilder: (context) => [
-                                PopupMenuItem<String>(
-                                  value: 'admin',
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        memberIsAdmin
-                                            ? Icons.remove_moderator
-                                            : Icons.admin_panel_settings,
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        memberIsAdmin
-                                            ? 'Remove Admin'
-                                            : 'Make Admin',
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const PopupMenuItem<String>(
-                                  value: 'remove',
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        Icons.person_remove,
-                                        color: Colors.red,
-                                      ),
-                                      SizedBox(width: 8),
-                                      Text(
-                                        'Remove Member',
-                                        style: TextStyle(
-                                          color: Colors.red,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            )
-                          : isCurrentUser
-                              ? const Text('You')
-                              : null,
-                    );
-                  },
-                );
-              }),
+              ...members.map(
+                (memberId) => _buildMemberTile(
+                  memberId,
+                  admins,
+                  isAdmin,
+                ),
+              ),
               const Divider(height: 30),
               ListTile(
                 leading: const Icon(

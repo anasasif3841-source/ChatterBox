@@ -1,135 +1,236 @@
 
-import { readFileSync } from 'node:fs';
-import {
-  initializeTestEnvironment,
-  assertFails,
-  assertSucceeds,
-} from '@firebase/rules-unit-testing';
-
+import { readFileSync } from "node:fs";
+import { before, after, beforeEach, test } from "node:test";
+import { initializeTestEnvironment, assertSucceeds, assertFails } from "@firebase/rules-unit-testing";
 import {
   doc,
   getDoc,
   setDoc,
   updateDoc,
-} from 'firebase/firestore';
-
-import {
-  before,
-  after,
-  test,
-} from 'node:test';
-
-const PROJECT_ID = 'chatterbox-10523';
+  collection,
+  addDoc,
+} from "firebase/firestore";
 
 let testEnv;
 
 before(async () => {
-  const rules = readFileSync('firestore.rules', 'utf8');
+  const rules = readFileSync("firestore.rules", "utf8");
 
   testEnv = await initializeTestEnvironment({
-    projectId: PROJECT_ID,
+    projectId: "chatterbox-10523",
     firestore: {
-      host: '127.0.0.1',
+      host: "127.0.0.1",
       port: 8081,
       rules,
     },
   });
-
-  // Test data setup without security restrictions.
-  await testEnv.withSecurityRulesDisabled(async (context) => {
-    const db = context.firestore();
-
-    await setDoc(doc(db, 'users/user1'), {
-      uid: 'user1',
-      email: 'user1@example.com',
-    });
-
-    await setDoc(doc(db, 'chats/group1'), {
-      chatId: 'group1',
-      type: 'group',
-      groupName: 'Test Group',
-      members: ['admin1', 'member1'],
-      admins: ['admin1'],
-      createdBy: 'admin1',
-    });
-
-    await setDoc(
-      doc(db, 'chats/group1/messages/message1'),
-      {
-        messageId: 'message1',
-        senderId: 'admin1',
-        text: 'Hello',
-        type: 'text',
-        readBy: ['admin1'],
-      }
-    );
-  });
 });
 
 after(async () => {
-  if (testEnv) {
-    await testEnv.cleanup();
-  }
+  await testEnv.cleanup();
 });
 
-// TEST 1: Unauthenticated user cannot read private data.
-test('Unauthenticated user cannot read private user data', async () => {
+beforeEach(async () => {
+  await testEnv.clearFirestore();
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+
+    await setDoc(doc(db, "users/user1"), {
+      uid: "user1",
+      email: "user1@example.com",
+    });
+
+    await setDoc(doc(db, "users/admin1"), {
+      uid: "admin1",
+      email: "admin1@example.com",
+    });
+
+    await setDoc(doc(db, "users/member1"), {
+      uid: "member1",
+      email: "member1@example.com",
+    });
+
+    await setDoc(doc(db, "publicProfiles/admin1"), {
+      uid: "admin1",
+      name: "Admin",
+    });
+
+    await setDoc(doc(db, "publicProfiles/member1"), {
+      uid: "member1",
+      name: "Member",
+    });
+
+    await setDoc(doc(db, "chats/group1"), {
+      type: "group",
+      groupName: "Test Group",
+      createdBy: "admin1",
+      members: ["admin1", "member1"],
+      admins: ["admin1"],
+      unreadCounts: {
+        admin1: 0,
+        member1: 0,
+      },
+      typing: {
+        admin1: false,
+        member1: false,
+      },
+      lastMessage: "",
+      lastMessageAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    await setDoc(doc(db, "chats/group1/messages/message1"), {
+      senderId: "admin1",
+      text: "Hello",
+      type: "text",
+      readBy: ["admin1"],
+      createdAt: new Date(),
+    });
+  });
+});
+
+// TEST 1: Unauthenticated user cannot read private user data.
+test("unauthenticated cannot read private user data", async () => {
   const db = testEnv.unauthenticatedContext().firestore();
 
+  await assertFails(getDoc(doc(db, "users/user1")));
+});
+
+// TEST 2: User can read own private data.
+test("user can read own private data", async () => {
+  const db = testEnv.authenticatedContext("user1").firestore();
+
+  await assertSucceeds(getDoc(doc(db, "users/user1")));
+});
+
+// TEST 3: Non-member cannot read group message.
+test("non-member cannot read group message", async () => {
+  const db = testEnv.authenticatedContext("user1").firestore();
+
   await assertFails(
-    getDoc(doc(db, 'users/user1'))
+    getDoc(doc(db, "chats/group1/messages/message1"))
   );
 });
 
-// TEST 2: User can read their own private data.
-test('User can read their own private data', async () => {
-  const db = testEnv.authenticatedContext('user1').firestore();
-
-  await assertSucceeds(
-    getDoc(doc(db, 'users/user1'))
-  );
-});
-
-// TEST 3: Non-member cannot read chat messages.
-test('Non-member cannot read chat messages', async () => {
-  const db = testEnv.authenticatedContext('outsider').firestore();
+// TEST 4: Non-member cannot create message.
+test("non-member cannot create message", async () => {
+  const db = testEnv.authenticatedContext("user1").firestore();
 
   await assertFails(
-    getDoc(doc(db, 'chats/group1/messages/message1'))
-  );
-});
-
-// TEST 4: Non-member cannot send messages.
-test('Non-member cannot create chat messages', async () => {
-  const db = testEnv.authenticatedContext('outsider').firestore();
-
-  await assertFails(
-    setDoc(doc(db, 'chats/group1/messages/outsiderMessage'), {
-      messageId: 'outsiderMessage',
-      senderId: 'outsider',
-      text: 'Unauthorized message',
-      type: 'text',
-      readBy: ['outsider'],
+    addDoc(collection(db, "chats/group1/messages"), {
+      senderId: "user1",
+      text: "Not allowed",
+      type: "text",
+      readBy: ["user1"],
+      createdAt: new Date(),
     })
   );
 });
 
-// TEST 5: Group member cannot change group members.
-test('Normal group member cannot change group members', async () => {
-  const db = testEnv.authenticatedContext('member1').firestore();
+// TEST 5: Normal group member cannot change group members.
+test("normal group member cannot change group members", async () => {
+  const db = testEnv.authenticatedContext("member1").firestore();
 
   await assertFails(
-    updateDoc(doc(db, 'chats/group1'), {
-      members: ['admin1', 'member1', 'newUser'],
+    updateDoc(doc(db, "chats/group1"), {
+      members: ["admin1", "member1", "user1"],
     })
   );
 });
 
-// TEST 6: Group member can read chat messages.
-test('Group member can read chat messages', async () => {
-  const db = testEnv.authenticatedContext('member1').firestore();
+// TEST 6: Group member can read message.
+test("group member can read message", async () => {
+  const db = testEnv.authenticatedContext("member1").firestore();
 
   await assertSucceeds(
-    getDoc(doc(db, 'chats/group1/messages/message1'))
+    getDoc(doc(db, "chats/group1/messages/message1"))
+  );
+});
+
+// TEST 7: Group admin can add a member.
+test("group admin can add group member", async () => {
+  const db = testEnv.authenticatedContext("admin1").firestore();
+
+  await assertSucceeds(
+    updateDoc(doc(db, "chats/group1"), {
+      members: ["admin1", "member1", "user1"],
+      unreadCounts: {
+        admin1: 0,
+        member1: 0,
+        user1: 0,
+      },
+      typing: {
+        admin1: false,
+        member1: false,
+        user1: false,
+      },
+    })
+  );
+});
+
+// TEST 8: Member can update own typing status.
+test("member can update own typing status", async () => {
+  const db = testEnv.authenticatedContext("member1").firestore();
+
+  await assertSucceeds(
+    updateDoc(doc(db, "chats/group1"), {
+      typing: {
+        admin1: false,
+        member1: true,
+      },
+    })
+  );
+});
+
+// TEST 9: Member cannot update another member typing status.
+test("member cannot update another member typing status", async () => {
+  const db = testEnv.authenticatedContext("member1").firestore();
+
+  await assertFails(
+    updateDoc(doc(db, "chats/group1"), {
+      typing: {
+        admin1: true,
+        member1: false,
+      },
+    })
+  );
+});
+
+// TEST 10: Member can add own reaction.
+test("member can add own reaction", async () => {
+  const db = testEnv.authenticatedContext("member1").firestore();
+
+  await assertSucceeds(
+    updateDoc(doc(db, "chats/group1/messages/message1"), {
+      reactions: {
+        member1: "👍",
+      },
+    })
+  );
+});
+
+// TEST 11: Member cannot add reaction for another user.
+test("member cannot add reaction for another user", async () => {
+  const db = testEnv.authenticatedContext("member1").firestore();
+
+  await assertFails(
+    updateDoc(doc(db, "chats/group1/messages/message1"), {
+      reactions: {
+        admin1: "👍",
+      },
+    })
+  );
+});
+
+// TEST 12: Empty group name is rejected.
+test("empty group name is rejected", async () => {
+  const db = testEnv.authenticatedContext("admin1").firestore();
+
+  await assertFails(
+    updateDoc(doc(db, "chats/group1"), {
+      groupName: "",
+    })
   );
 });

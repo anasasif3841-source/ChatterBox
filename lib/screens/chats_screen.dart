@@ -1,5 +1,6 @@
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
@@ -7,7 +8,7 @@ import '../services/chat_service.dart';
 import 'chat_screen.dart';
 import 'create_group_screen.dart';
 
-class ChatsScreen extends StatelessWidget {
+class ChatsScreen extends ConsumerWidget {
   const ChatsScreen({super.key});
 
   Future<void> _openGroupCreator(BuildContext context) async {
@@ -20,8 +21,7 @@ class ChatsScreen extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final chatService = ChatService();
+  Widget build(BuildContext context, WidgetRef ref) {
     final currentUserId = FirebaseAuth.instance.currentUser?.uid;
 
     if (currentUserId == null) {
@@ -29,6 +29,11 @@ class ChatsScreen extends StatelessWidget {
         child: Text('Please login first.'),
       );
     }
+
+    // Riverpod watches the real-time chats stream.
+    final chatsAsync = ref.watch(userChatsProvider);
+
+    final chatService = ChatService();
 
     return Scaffold(
       floatingActionButton: FloatingActionButton.extended(
@@ -38,29 +43,27 @@ class ChatsScreen extends StatelessWidget {
         icon: const Icon(Icons.group_add),
         label: const Text('New Group'),
       ),
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: chatService.getUserChats(),
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Text(
-                  'Unable to load chats:\n${snapshot.error}',
-                  textAlign: TextAlign.center,
-                ),
+      body: chatsAsync.when(
+        loading: () {
+          return const Center(
+            child: CircularProgressIndicator(),
+          );
+        },
+        error: (error, stackTrace) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Text(
+                'Unable to load chats:\n$error',
+                textAlign: TextAlign.center,
               ),
-            );
-          }
-
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(
-              child: CircularProgressIndicator(),
-            );
-          }
-
-          final chats = List<QueryDocumentSnapshot<Map<String, dynamic>>>.of(
-            snapshot.data?.docs ?? [],
+            ),
+          );
+        },
+        data: (snapshot) {
+          final chats =
+              List<QueryDocumentSnapshot<Map<String, dynamic>>>.of(
+            snapshot.docs,
           );
 
           chats.sort((a, b) {
@@ -136,6 +139,7 @@ class ChatsScreen extends StatelessWidget {
                 currentUserId,
               );
 
+              // GROUP CHAT CARD
               if (isGroup) {
                 final groupName =
                     chatData['groupName']?.toString().trim();
@@ -208,12 +212,13 @@ class ChatsScreen extends StatelessWidget {
                 );
               }
 
+              // PRIVATE CHAT CARD
               final otherUserId = otherMembers.first;
 
               return FutureBuilder<
                   DocumentSnapshot<Map<String, dynamic>>>(
                 future: FirebaseFirestore.instance
-                    .collection('users')
+                    .collection('publicProfiles')
                     .doc(otherUserId)
                     .get(),
                 builder: (context, userSnapshot) {
@@ -229,6 +234,9 @@ class ChatsScreen extends StatelessWidget {
                   final photoUrl =
                       userData?['photoUrl']?.toString() ?? '';
 
+                  final hasPhoto =
+                      photoUrl.startsWith('https://');
+
                   final isOnline =
                       userData?['isOnline'] == true;
 
@@ -240,12 +248,14 @@ class ChatsScreen extends StatelessWidget {
                     child: ListTile(
                       leading: CircleAvatar(
                         backgroundColor: Colors.blue.shade100,
-                        backgroundImage: photoUrl.isNotEmpty
+                        backgroundImage: hasPhoto
                             ? NetworkImage(photoUrl)
                             : null,
-                        child: photoUrl.isEmpty
+                        child: !hasPhoto
                             ? Text(
-                                userName[0].toUpperCase(),
+                                userName.isNotEmpty
+                                    ? userName[0].toUpperCase()
+                                    : '?',
                                 style: const TextStyle(
                                   color: Colors.blue,
                                   fontWeight: FontWeight.bold,

@@ -30,10 +30,7 @@ class _UsersScreenState extends State<UsersScreen> {
     super.dispose();
   }
 
-  Future<void> openChat(
-    String userId,
-    String userName,
-  ) async {
+  Future<void> openChat(String userId, String userName) async {
     if (openingUserId != null || userId.isEmpty) return;
 
     setState(() {
@@ -41,8 +38,7 @@ class _UsersScreenState extends State<UsersScreen> {
     });
 
     try {
-      final chatId =
-          await _chatService.createPrivateChat(userId);
+      final chatId = await _chatService.createPrivateChat(userId);
 
       if (!mounted) return;
 
@@ -73,6 +69,52 @@ class _UsersScreenState extends State<UsersScreen> {
     }
   }
 
+  Widget _buildAvatar(String name, String photoUrl) {
+    final validPhoto = photoUrl.startsWith('https://') ||
+        photoUrl.startsWith('http://');
+
+    return CircleAvatar(
+      radius: 23,
+      backgroundColor: Colors.blue.shade100,
+      backgroundImage:
+          validPhoto ? NetworkImage(photoUrl) : null,
+      child: validPhoto
+          ? null
+          : Text(
+              name.isNotEmpty ? name[0].toUpperCase() : '?',
+              style: const TextStyle(
+                color: Colors.blue,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+    );
+  }
+
+  String _formatLastSeen(dynamic timestamp) {
+    if (timestamp is! Timestamp) return 'Offline';
+
+    final lastSeen = timestamp.toDate();
+    final difference = DateTime.now().difference(lastSeen);
+
+    if (difference.inSeconds < 60) {
+      return 'Last seen just now';
+    }
+
+    if (difference.inMinutes < 60) {
+      return 'Last seen ${difference.inMinutes} min ago';
+    }
+
+    if (difference.inHours < 24) {
+      return 'Last seen ${difference.inHours} hours ago';
+    }
+
+    if (difference.inDays == 1) {
+      return 'Last seen yesterday';
+    }
+
+    return 'Last seen ${difference.inDays} days ago';
+  }
+
   @override
   Widget build(BuildContext context) {
     final currentUserId =
@@ -82,9 +124,7 @@ class _UsersScreenState extends State<UsersScreen> {
       appBar: AppBar(
         title: const Text(
           'ChatterBox',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-          ),
+          style: TextStyle(fontWeight: FontWeight.bold),
         ),
         backgroundColor: Colors.blue,
         foregroundColor: Colors.white,
@@ -162,8 +202,24 @@ class _UsersScreenState extends State<UsersScreen> {
                     .toList();
 
                 if (otherUsers.isEmpty) {
-                  return const Center(
-                    child: Text('No users found.'),
+                  return Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.people_outline,
+                          size: 55,
+                          color: Colors.grey.shade400,
+                        ),
+                        const SizedBox(height: 10),
+                        const Text('No users found.'),
+                        if (searchText.isNotEmpty)
+                          const Text(
+                            'Try another name.',
+                            style: TextStyle(color: Colors.grey),
+                          ),
+                      ],
+                    ),
                   );
                 }
 
@@ -183,11 +239,11 @@ class _UsersScreenState extends State<UsersScreen> {
                     final photoUrl =
                         data['photoUrl']?.toString() ?? '';
 
-                    final isOnline =
-                        data['isOnline'] == true;
+                    final isOnline = data['isOnline'] == true;
 
-                    final isOpening =
-                        openingUserId == userDoc.id;
+                    final lastSeen = data['lastSeen'];
+
+                    final isOpening = openingUserId == userDoc.id;
 
                     return Card(
                       margin: const EdgeInsets.symmetric(
@@ -195,22 +251,7 @@ class _UsersScreenState extends State<UsersScreen> {
                         vertical: 5,
                       ),
                       child: ListTile(
-                        leading: CircleAvatar(
-                          radius: 23,
-                          backgroundColor: Colors.blue.shade100,
-                          backgroundImage: photoUrl.isNotEmpty
-                              ? NetworkImage(photoUrl)
-                              : null,
-                          child: photoUrl.isEmpty
-                              ? Text(
-                                  name[0].toUpperCase(),
-                                  style: const TextStyle(
-                                    color: Colors.blue,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                )
-                              : null,
-                        ),
+                        leading: _buildAvatar(name, photoUrl),
                         title: Text(
                           name,
                           style: const TextStyle(
@@ -227,10 +268,13 @@ class _UsersScreenState extends State<UsersScreen> {
                                   : Colors.grey,
                             ),
                             const SizedBox(width: 5),
-                            Text(
-                              isOnline ? 'Online' : 'Offline',
-                              style: const TextStyle(
-                                fontSize: 12,
+                            Flexible(
+                              child: Text(
+                                isOnline
+                                    ? 'Online'
+                                    : _formatLastSeen(lastSeen),
+                                style: const TextStyle(fontSize: 12),
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                           ],
@@ -248,10 +292,7 @@ class _UsersScreenState extends State<UsersScreen> {
                                 color: Colors.blue,
                               ),
                         onTap: openingUserId == null
-                            ? () => openChat(
-                                  userDoc.id,
-                                  name,
-                                )
+                            ? () => openChat(userDoc.id, name)
                             : null,
                       ),
                     );

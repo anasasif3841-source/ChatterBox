@@ -1,6 +1,16 @@
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+
+// Riverpod Provider for real-time user chats
+final userChatsProvider =
+    StreamProvider<QuerySnapshot<Map<String, dynamic>>>((ref) {
+  final chatService = ChatService();
+  return chatService.getUserChats();
+});
+
 
 class ChatService {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
@@ -509,6 +519,79 @@ class ChatService {
 
     final chatUpdate = <String, dynamic>{
       'lastMessage': text,
+      'lastMessageAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+      'typing.${currentUser.uid}': false,
+    };
+
+    for (final memberId in otherMembers) {
+      chatUpdate['unreadCounts.$memberId'] = FieldValue.increment(1);
+    }
+
+    batch.update(chatRef, chatUpdate);
+
+    await batch.commit();
+  }
+
+  Future<void> sendImageMessage({
+    required String chatId,
+    required String imageUrl,
+    String? replyTo,
+    String? replyText,
+  }) async {
+    final currentUser = FirebaseAuth.instance.currentUser;
+
+    if (currentUser == null) {
+      throw Exception('User is not logged in.');
+    }
+
+    final cleanUrl = imageUrl.trim();
+
+    if (!cleanUrl.startsWith('https://')) {
+      throw Exception('Invalid image URL.');
+    }
+
+    final chatRef = _chats.doc(chatId);
+    final chatDoc = await chatRef.get();
+
+    if (!chatDoc.exists) {
+      throw Exception('Chat does not exist.');
+    }
+
+    final chatData = chatDoc.data()!;
+    final members = List<String>.from(chatData['members'] ?? []);
+
+    if (!members.contains(currentUser.uid)) {
+      throw Exception('You are not a member of this chat.');
+    }
+
+    final otherMembers =
+        members.where((id) => id != currentUser.uid).toList();
+
+    final messageRef = chatRef.collection('messages').doc();
+
+    final messageData = <String, dynamic>{
+      'messageId': messageRef.id,
+      'senderId': currentUser.uid,
+      'text': '',
+      'type': 'image',
+      'imageUrl': cleanUrl,
+      'createdAt': FieldValue.serverTimestamp(),
+      'readBy': [currentUser.uid],
+      'reactions': <String, String>{},
+    };
+
+    if (replyTo != null && replyTo.isNotEmpty) {
+      messageData['replyTo'] = replyTo;
+      messageData['replyText'] = replyText ?? '';
+    }
+
+    final batch = _firestore.batch();
+
+    batch.set(messageRef, messageData);
+
+    final chatUpdate = <String, dynamic>{
+      'lastMessage': '📷 Photo',
       'lastMessageAt': FieldValue.serverTimestamp(),
       'updatedAt': FieldValue.serverTimestamp(),
       'typing.${currentUser.uid}': false,

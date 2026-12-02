@@ -2,8 +2,10 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../services/user_service.dart';
+import '../services/cloudinary_service.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -14,6 +16,8 @@ class ProfileScreen extends StatefulWidget {
 
 class _ProfileScreenState extends State<ProfileScreen> {
   final UserService _userService = UserService();
+  final CloudinaryService _cloudinaryService = CloudinaryService();
+  final ImagePicker _imagePicker = ImagePicker();
 
   final TextEditingController _nameController =
       TextEditingController();
@@ -25,6 +29,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   bool _isEditing = false;
   bool _isSaving = false;
+  bool _isUploadingPhoto = false;
   bool _controllersLoaded = false;
 
   @override
@@ -43,6 +48,59 @@ class _ProfileScreenState extends State<ProfileScreen> {
         'Hey there! I am using ChatterBox.';
 
     _controllersLoaded = true;
+  }
+
+  // NEW: Select and upload profile picture
+  Future<void> _changeProfilePicture() async {
+    if (_uid == null || _isUploadingPhoto) return;
+
+    try {
+      final XFile? selectedImage = await _imagePicker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 70,
+        maxWidth: 1200,
+      );
+
+      if (selectedImage == null) return;
+
+      setState(() {
+        _isUploadingPhoto = true;
+      });
+
+      final imageBytes = await selectedImage.readAsBytes();
+
+      final photoUrl = await _cloudinaryService.uploadImage(
+        imageBytes: imageBytes,
+        fileName: selectedImage.name,
+      );
+
+      final user = FirebaseAuth.instance.currentUser;
+
+      if (user == null) {
+        throw Exception('User is not logged in.');
+      }
+
+      // Update Firebase Auth profile photo
+      await user.updatePhotoURL(photoUrl);
+
+      // Save URL in public Firestore profile
+      await _userService.updateProfilePhoto(
+        _uid,
+        photoUrl,
+      );
+
+      if (!mounted) return;
+
+      _showMessage('Profile picture updated successfully.');
+    } catch (e) {
+      _showMessage('Profile picture upload failed: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isUploadingPhoto = false;
+        });
+      }
+    }
   }
 
   Future<void> _saveProfile() async {
@@ -169,9 +227,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
         ],
       ),
+
+      // Read public profile instead of private users collection
       body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
         stream: FirebaseFirestore.instance
-            .collection('users')
+            .collection('publicProfiles')
             .doc(_uid)
             .snapshots(),
         builder: (context, snapshot) {
@@ -198,7 +258,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
           _loadControllers(data);
 
           final name = data['name']?.toString() ?? 'User';
-          final email = data['email']?.toString() ?? '';
+          final email =
+              FirebaseAuth.instance.currentUser?.email ?? '';
           final isOnline = data['isOnline'] == true;
           final photoUrl = data['photoUrl']?.toString() ?? '';
 
@@ -206,23 +267,76 @@ class _ProfileScreenState extends State<ProfileScreen> {
             padding: const EdgeInsets.all(20),
             children: [
               const SizedBox(height: 20),
+
+              // Profile picture with change button
               Center(
-                child: CircleAvatar(
-                  radius: 55,
-                  backgroundColor: Colors.blue.shade100,
-                  backgroundImage: photoUrl.isNotEmpty
-                      ? NetworkImage(photoUrl)
-                      : null,
-                  child: photoUrl.isEmpty
-                      ? const Icon(
-                          Icons.person,
-                          size: 60,
-                          color: Colors.blue,
-                        )
-                      : null,
+                child: Stack(
+                  alignment: Alignment.bottomRight,
+                  children: [
+                    CircleAvatar(
+                      radius: 58,
+                      backgroundColor: Colors.blue.shade100,
+                      backgroundImage: photoUrl.isNotEmpty
+                          ? NetworkImage(photoUrl)
+                          : null,
+                      child: photoUrl.isEmpty
+                          ? const Icon(
+                              Icons.person,
+                              size: 60,
+                              color: Colors.blue,
+                            )
+                          : null,
+                    ),
+
+                    Positioned(
+                      bottom: 0,
+                      right: 0,
+                      child: CircleAvatar(
+                        radius: 19,
+                        backgroundColor: Colors.blue,
+                        child: _isUploadingPhoto
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : IconButton(
+                                padding: EdgeInsets.zero,
+                                icon: const Icon(
+                                  Icons.camera_alt,
+                                  color: Colors.white,
+                                  size: 19,
+                                ),
+                                onPressed: _changeProfilePicture,
+                                tooltip: 'Change Profile Picture',
+                              ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 15),
+
+              const SizedBox(height: 10),
+
+              Center(
+                child: TextButton.icon(
+                  onPressed: _isUploadingPhoto
+                      ? null
+                      : _changeProfilePicture,
+                  icon: const Icon(Icons.photo_camera),
+                  label: Text(
+                    _isUploadingPhoto
+                        ? 'Uploading Picture...'
+                        : 'Change Profile Picture',
+                  ),
+                ),
+              ),
+
+              const SizedBox(height: 10),
+
               Center(
                 child: Text(
                   name,
@@ -232,14 +346,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
                 ),
               ),
+
               const SizedBox(height: 5),
+
               Center(
                 child: Text(
                   email,
                   style: const TextStyle(color: Colors.grey),
                 ),
               ),
+
               const SizedBox(height: 18),
+
               Center(
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -262,9 +380,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ],
                 ),
               ),
+
               const SizedBox(height: 30),
               const Divider(),
               const SizedBox(height: 15),
+
               if (_isEditing) ...[
                 TextField(
                   controller: _nameController,
@@ -275,7 +395,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     border: OutlineInputBorder(),
                   ),
                 ),
+
                 const SizedBox(height: 16),
+
                 TextField(
                   controller: _statusController,
                   maxLength: 100,
@@ -286,7 +408,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     border: OutlineInputBorder(),
                   ),
                 ),
+
                 const SizedBox(height: 20),
+
                 ElevatedButton.icon(
                   onPressed: _isSaving ? null : _saveProfile,
                   icon: _isSaving
@@ -308,6 +432,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     padding: const EdgeInsets.symmetric(vertical: 14),
                   ),
                 ),
+
                 TextButton(
                   onPressed: _isSaving
                       ? null
@@ -329,7 +454,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     fontWeight: FontWeight.bold,
                   ),
                 ),
+
                 const SizedBox(height: 10),
+
                 Container(
                   padding: const EdgeInsets.all(15),
                   decoration: BoxDecoration(

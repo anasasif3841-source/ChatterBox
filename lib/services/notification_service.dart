@@ -1,4 +1,6 @@
 
+import 'dart:async';
+
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -15,8 +17,15 @@ class NotificationService {
   static final GlobalKey<NavigatorState> navigatorKey =
       GlobalKey<NavigatorState>();
 
+  static const String _vapidKey =
+      'BBB75QkFkFvfaIZr3TS_-FsjbZ02wmxLVWMOs6WhPCEbHDP98gODBuDC9bpsa8BGGC6TmI4H7_AAzPw3-1rM_wg';
+
   bool _initialized = false;
   bool _isOpeningChat = false;
+
+  StreamSubscription<String>? _fidSubscription;
+  StreamSubscription<RemoteMessage>? _messageSubscription;
+  StreamSubscription<RemoteMessage>? _openedMessageSubscription;
 
   Future<void> initialize() async {
     if (_initialized) return;
@@ -34,49 +43,59 @@ class NotificationService {
 
       if (settings.authorizationStatus ==
           AuthorizationStatus.denied) {
+        debugPrint('Notification permission denied.');
         _initialized = true;
         return;
       }
 
-      final token = await _messaging.getToken(
-        vapidKey: kIsWeb
-            ? 'BBB75QkFkFvfaIZr3TS_-FsjbZ02wmxLVWMOs6WhPCEbHDP98gODBuDC9bpsa8BGGC6TmI4H7_AAzPw3-1rM_wg'
-            : null,
+      // Listen for Firebase Installation ID before registration.
+      _fidSubscription ??= _messaging.onRegistered.listen(
+        (installationId) async {
+          final user = FirebaseAuth.instance.currentUser;
+
+          if (user == null || installationId.isEmpty) {
+            debugPrint('User or installation ID is missing.');
+            return;
+          }
+
+          try {
+            await _userService.saveFcmInstallationId(
+              user.uid,
+              installationId,
+            );
+
+            debugPrint('Firebase Installation ID saved successfully.');
+          } catch (e) {
+            debugPrint('Could not save installation ID: $e');
+          }
+        },
+        onError: (error) {
+          debugPrint('Installation ID listener error: $error');
+        },
       );
 
-      final user = FirebaseAuth.instance.currentUser;
-
-      if (user != null && token != null && token.isNotEmpty) {
-        await _userService.saveFcmToken(user.uid, token);
-        debugPrint('FCM token saved successfully.');
-      }
-
-      _messaging.onTokenRefresh.listen((newToken) async {
-        final currentUser = FirebaseAuth.instance.currentUser;
-
-        if (currentUser == null || newToken.isEmpty) return;
-
-        try {
-          await _userService.saveFcmToken(
-            currentUser.uid,
-            newToken,
+      // Foreground notification listener.
+      _messageSubscription ??= FirebaseMessaging.onMessage.listen(
+        (message) {
+          debugPrint(
+            'New notification: ${message.notification?.title}',
           );
-          debugPrint('FCM token refreshed successfully.');
-        } catch (e) {
-          debugPrint('FCM token refresh failed: $e');
-        }
-      });
+        },
+      );
 
-      FirebaseMessaging.onMessage.listen((message) {
-        debugPrint(
-          'New notification: ${message.notification?.title}',
-        );
-      });
-
-      FirebaseMessaging.onMessageOpenedApp.listen(
+      // Notification opened listener.
+      _openedMessageSubscription ??=
+          FirebaseMessaging.onMessageOpenedApp.listen(
         _handleNotificationTap,
       );
 
+      // Register this app instance with FCM.
+      // On Web, the VAPID key is required.
+      await _messaging.register(
+        vapidKey: kIsWeb ? _vapidKey : null,
+      );
+
+      // Handle notification that opened the app.
       final initialMessage = await _messaging.getInitialMessage();
 
       if (initialMessage != null) {
@@ -84,6 +103,8 @@ class NotificationService {
       }
 
       _initialized = true;
+
+      debugPrint('Notification service initialized successfully.');
     } catch (e) {
       _initialized = false;
       debugPrint('Notification initialization error: $e');
@@ -162,7 +183,7 @@ class NotificationService {
         otherUserId = otherMembers.first;
 
         final userDoc = await FirebaseFirestore.instance
-            .collection('users')
+            .collection('publicProfiles')
             .doc(otherUserId)
             .get();
 
@@ -192,5 +213,17 @@ class NotificationService {
     } finally {
       _isOpeningChat = false;
     }
+  }
+
+  Future<void> dispose() async {
+    await _fidSubscription?.cancel();
+    await _messageSubscription?.cancel();
+    await _openedMessageSubscription?.cancel();
+
+    _fidSubscription = null;
+    _messageSubscription = null;
+    _openedMessageSubscription = null;
+
+    _initialized = false;
   }
 }
