@@ -85,33 +85,37 @@ service cloud.firestore {
     }
 
     // PRIVATE USER DATA
-    match /users/{userId} {
-      allow read: if isSelf(userId);
+    
 
-      allow create: if isSelf(userId)
-        && request.resource.data.uid == userId
-        && request.resource.data.keys().hasOnly([
-          'uid',
-          'email',
-          'createdAt',
-          'updatedAt',
-          'fcmToken',
-          'tokenUpdatedAt'
-        ]);
+match /users/{userId} {
+  allow read: if isSelf(userId);
 
-      allow update: if isSelf(userId)
-        && request.resource.data.uid == resource.data.uid
-        && request.resource.data.keys().hasOnly([
-          'uid',
-          'email',
-          'createdAt',
-          'updatedAt',
-          'fcmToken',
-          'tokenUpdatedAt'
-        ]);
+  allow create: if isSelf(userId)
+    && request.resource.data.uid == userId
+    && request.resource.data.keys().hasOnly([
+      'uid',
+      'email',
+      'createdAt',
+      'updatedAt',
+      'fcmToken',
+      'tokenUpdatedAt',
+      'fcmInstallationId',
+      'installationIdUpdatedAt'
+    ]);
 
-      allow delete: if false;
-    }
+  allow update: if isSelf(userId)
+    && request.resource.data.uid == resource.data.uid
+    && request.resource.data.diff(resource.data)
+      .affectedKeys().hasOnly([
+        'fcmToken',
+        'tokenUpdatedAt',
+        'fcmInstallationId',
+        'installationIdUpdatedAt'
+      ]);
+
+  allow delete: if false;
+}
+
 
     // PUBLIC USER PROFILES
     match /publicProfiles/{userId} {

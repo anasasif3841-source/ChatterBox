@@ -31,24 +31,9 @@ class NotificationService {
     if (_initialized) return;
 
     try {
-      final settings = await _messaging.requestPermission(
-        alert: true,
-        badge: true,
-        sound: true,
-      );
+      debugPrint('Starting Firebase notification registration...');
 
-      debugPrint(
-        'Notification permission: ${settings.authorizationStatus}',
-      );
-
-      if (settings.authorizationStatus ==
-          AuthorizationStatus.denied) {
-        debugPrint('Notification permission denied.');
-        _initialized = true;
-        return;
-      }
-
-      // Listen for Firebase Installation ID before registration.
+      // Listen for Firebase Installation ID.
       _fidSubscription ??= _messaging.onRegistered.listen(
         (installationId) async {
           final user = FirebaseAuth.instance.currentUser;
@@ -74,12 +59,16 @@ class NotificationService {
         },
       );
 
-      // Foreground notification listener.
+      // Foreground message listener.
       _messageSubscription ??= FirebaseMessaging.onMessage.listen(
         (message) {
           debugPrint(
             'New notification: ${message.notification?.title}',
           );
+          debugPrint('Notification data: ${message.data}');
+        },
+        onError: (error) {
+          debugPrint('Foreground message error: $error');
         },
       );
 
@@ -89,8 +78,8 @@ class NotificationService {
         _handleNotificationTap,
       );
 
-      // Register this app instance with FCM.
-      // On Web, the VAPID key is required.
+      // Register this app instance with Firebase.
+      // register() requests permission if required.
       await _messaging.register(
         vapidKey: kIsWeb ? _vapidKey : null,
       );
@@ -105,9 +94,10 @@ class NotificationService {
       _initialized = true;
 
       debugPrint('Notification service initialized successfully.');
-    } catch (e) {
+    } catch (e, stackTrace) {
       _initialized = false;
       debugPrint('Notification initialization error: $e');
+      debugPrint('$stackTrace');
     }
   }
 
