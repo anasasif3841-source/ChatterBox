@@ -1,23 +1,34 @@
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../services/user_service.dart';
 import '../services/chat_service.dart';
 
-class CreateGroupScreen extends StatefulWidget {
+/// Shared UserService instance for group member search.
+final createGroupUserServiceProvider = Provider<UserService>((ref) {
+  return UserService();
+});
+
+/// Real-time user search for selecting group members.
+final createGroupUsersProvider = StreamProvider.family<
+    QuerySnapshot<Map<String, dynamic>>, String>((ref, searchText) {
+  final userService = ref.watch(createGroupUserServiceProvider);
+  return userService.searchUsers(searchText);
+});
+
+class CreateGroupScreen extends ConsumerStatefulWidget {
   const CreateGroupScreen({super.key});
 
   @override
-  State<CreateGroupScreen> createState() =>
+  ConsumerState<CreateGroupScreen> createState() =>
       _CreateGroupScreenState();
 }
 
-class _CreateGroupScreenState extends State<CreateGroupScreen> {
-  final UserService _userService = UserService();
-  final ChatService _chatService = ChatService();
-
+class _CreateGroupScreenState
+    extends ConsumerState<CreateGroupScreen> {
   final TextEditingController _nameController =
       TextEditingController();
 
@@ -62,7 +73,9 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
     });
 
     try {
-      final chatId = await _chatService.createGroupChat(
+      final chatService = ref.read(chatServiceProvider);
+
+      final chatId = await chatService.createGroupChat(
         groupName: groupName,
         memberIds: _selectedUsers.toList(),
       );
@@ -91,6 +104,10 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
   Widget build(BuildContext context) {
     final currentUserId =
         FirebaseAuth.instance.currentUser?.uid;
+
+    // Riverpod watches the real-time users search stream.
+    final usersAsync =
+        ref.watch(createGroupUsersProvider(_searchText));
 
     return Scaffold(
       appBar: AppBar(
@@ -171,24 +188,19 @@ class _CreateGroupScreenState extends State<CreateGroupScreen> {
             ),
           ),
           Expanded(
-            child: StreamBuilder<
-                QuerySnapshot<Map<String, dynamic>>>(
-              stream: _userService.searchUsers(_searchText),
-              builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  return const Center(
-                    child: Text('Unable to load users.'),
-                  );
-                }
-
-                if (snapshot.connectionState ==
-                    ConnectionState.waiting) {
-                  return const Center(
-                    child: CircularProgressIndicator(),
-                  );
-                }
-
-                final users = snapshot.data?.docs ?? [];
+            child: usersAsync.when(
+              loading: () {
+                return const Center(
+                  child: CircularProgressIndicator(),
+                );
+              },
+              error: (error, stackTrace) {
+                return const Center(
+                  child: Text('Unable to load users.'),
+                );
+              },
+              data: (snapshot) {
+                final users = snapshot.docs;
 
                 final otherUsers = users
                     .where((doc) => doc.id != currentUserId)

@@ -8,6 +8,16 @@ import '../services/chat_service.dart';
 import 'chat_screen.dart';
 import 'create_group_screen.dart';
 
+/// Real-time public profile provider.
+/// Profile name, photo and online status update automatically.
+final publicProfileProvider = StreamProvider.family<
+    DocumentSnapshot<Map<String, dynamic>>, String>((ref, userId) {
+  return FirebaseFirestore.instance
+      .collection('publicProfiles')
+      .doc(userId)
+      .snapshots();
+});
+
 class ChatsScreen extends ConsumerWidget {
   const ChatsScreen({super.key});
 
@@ -33,7 +43,8 @@ class ChatsScreen extends ConsumerWidget {
     // Riverpod watches the real-time chats stream.
     final chatsAsync = ref.watch(userChatsProvider);
 
-    final chatService = ChatService();
+    // Use the shared ChatService provider.
+    final chatService = ref.watch(chatServiceProvider);
 
     return Scaffold(
       floatingActionButton: FloatingActionButton.extended(
@@ -215,14 +226,41 @@ class ChatsScreen extends ConsumerWidget {
               // PRIVATE CHAT CARD
               final otherUserId = otherMembers.first;
 
-              return FutureBuilder<
-                  DocumentSnapshot<Map<String, dynamic>>>(
-                future: FirebaseFirestore.instance
-                    .collection('publicProfiles')
-                    .doc(otherUserId)
-                    .get(),
-                builder: (context, userSnapshot) {
-                  final userData = userSnapshot.data?.data();
+              // Riverpod real-time public profile stream.
+              final profileAsync =
+                  ref.watch(publicProfileProvider(otherUserId));
+
+              return profileAsync.when(
+                loading: () {
+                  return Card(
+                    margin: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    child: const ListTile(
+                      leading: CircleAvatar(
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                        ),
+                      ),
+                      title: Text('Loading profile...'),
+                    ),
+                  );
+                },
+                error: (error, stackTrace) {
+                  return _buildPrivateChatCard(
+                    context: context,
+                    chatId: chatDoc.id,
+                    otherUserId: otherUserId,
+                    userName: 'Unknown User',
+                    photoUrl: '',
+                    isOnline: false,
+                    lastMessage: lastMessage,
+                    unreadCount: unreadCount,
+                  );
+                },
+                data: (userSnapshot) {
+                  final userData = userSnapshot.data();
 
                   final rawName =
                       userData?['name']?.toString().trim() ?? '';
@@ -234,94 +272,115 @@ class ChatsScreen extends ConsumerWidget {
                   final photoUrl =
                       userData?['photoUrl']?.toString() ?? '';
 
-                  final hasPhoto =
-                      photoUrl.startsWith('https://');
-
                   final isOnline =
                       userData?['isOnline'] == true;
 
-                  return Card(
-                    margin: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    child: ListTile(
-                      leading: CircleAvatar(
-                        backgroundColor: Colors.blue.shade100,
-                        backgroundImage: hasPhoto
-                            ? NetworkImage(photoUrl)
-                            : null,
-                        child: !hasPhoto
-                            ? Text(
-                                userName.isNotEmpty
-                                    ? userName[0].toUpperCase()
-                                    : '?',
-                                style: const TextStyle(
-                                  color: Colors.blue,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              )
-                            : null,
-                      ),
-                      title: Text(
-                        userName,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      subtitle: Text(
-                        lastMessage.isEmpty
-                            ? 'Start a conversation'
-                            : lastMessage,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (isOnline)
-                            const Icon(
-                              Icons.circle,
-                              color: Colors.green,
-                              size: 10,
-                            ),
-                          if (unreadCount > 0) ...[
-                            const SizedBox(height: 5),
-                            CircleAvatar(
-                              radius: 11,
-                              backgroundColor: Colors.blue,
-                              child: Text(
-                                unreadCount > 99
-                                    ? '99+'
-                                    : unreadCount.toString(),
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 10,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      onTap: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => ChatScreen(
-                              chatId: chatDoc.id,
-                              otherUserId: otherUserId,
-                              otherUserName: userName,
-                              isGroupChat: false,
-                            ),
-                          ),
-                        );
-                      },
-                    ),
+                  return _buildPrivateChatCard(
+                    context: context,
+                    chatId: chatDoc.id,
+                    otherUserId: otherUserId,
+                    userName: userName,
+                    photoUrl: photoUrl,
+                    isOnline: isOnline,
+                    lastMessage: lastMessage,
+                    unreadCount: unreadCount,
                   );
                 },
               );
             },
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildPrivateChatCard({
+    required BuildContext context,
+    required String chatId,
+    required String otherUserId,
+    required String userName,
+    required String photoUrl,
+    required bool isOnline,
+    required String lastMessage,
+    required int unreadCount,
+  }) {
+    final hasPhoto = photoUrl.startsWith('https://');
+
+    return Card(
+      margin: const EdgeInsets.symmetric(
+        horizontal: 8,
+        vertical: 4,
+      ),
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundColor: Colors.blue.shade100,
+          backgroundImage: hasPhoto
+              ? NetworkImage(photoUrl)
+              : null,
+          child: !hasPhoto
+              ? Text(
+                  userName.isNotEmpty
+                      ? userName[0].toUpperCase()
+                      : '?',
+                  style: const TextStyle(
+                    color: Colors.blue,
+                    fontWeight: FontWeight.bold,
+                  ),
+                )
+              : null,
+        ),
+        title: Text(
+          userName,
+          style: const TextStyle(
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        subtitle: Text(
+          lastMessage.isEmpty
+              ? 'Start a conversation'
+              : lastMessage,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        trailing: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isOnline)
+              const Icon(
+                Icons.circle,
+                color: Colors.green,
+                size: 10,
+              ),
+            if (unreadCount > 0) ...[
+              const SizedBox(height: 5),
+              CircleAvatar(
+                radius: 11,
+                backgroundColor: Colors.blue,
+                child: Text(
+                  unreadCount > 99
+                      ? '99+'
+                      : unreadCount.toString(),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+        onTap: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => ChatScreen(
+                chatId: chatId,
+                otherUserId: otherUserId,
+                otherUserName: userName,
+                isGroupChat: false,
+              ),
+            ),
           );
         },
       ),

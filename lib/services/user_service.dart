@@ -1,19 +1,22 @@
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+/// Shared UserService provider for the entire app.
+final userServiceProvider = Provider<UserService>((ref) {
+  return UserService();
+});
 
 class UserService {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
 
-  // Private user information
   CollectionReference<Map<String, dynamic>> get _users =>
       _firestore.collection('users');
 
-  // Public profile information
   CollectionReference<Map<String, dynamic>> get _publicProfiles =>
       _firestore.collection('publicProfiles');
 
-  // Verify currently signed-in user
   User _requireCurrentUser(String uid) {
     final user = FirebaseAuth.instance.currentUser;
 
@@ -28,7 +31,6 @@ class UserService {
     return user;
   }
 
-  // Save or update user profile
   Future<void> saveUserProfile(User user, {String? name}) async {
     final currentUser = FirebaseAuth.instance.currentUser;
 
@@ -50,7 +52,6 @@ class UserService {
     final privateData = privateDoc.data() ?? {};
     final publicData = publicDoc.data() ?? {};
 
-    // Preserve existing profile information
     final existingPublicName =
         publicData['name'] is String ? publicData['name'] as String : '';
 
@@ -85,13 +86,12 @@ class UserService {
         privateData['status'] ??
         'Hey there! I am using ChatterBox.';
 
-    // Create/update public profile FIRST
     await publicRef.set({
       'uid': user.uid,
       'name': userName,
       'photoUrl': photoUrl,
       'status': existingStatus,
-      'isOnline': true,
+      'isOnline': publicData['isOnline'] ?? true,
       'updatedAt': FieldValue.serverTimestamp(),
       if (!publicDoc.exists)
         'createdAt': FieldValue.serverTimestamp(),
@@ -101,7 +101,6 @@ class UserService {
         'lastSeen': privateData['lastSeen'],
     }, SetOptions(merge: true));
 
-    // Save private information
     await privateRef.set({
       'uid': user.uid,
       'email': user.email ?? privateData['email'] ?? '',
@@ -111,7 +110,38 @@ class UserService {
     }, SetOptions(merge: true));
   }
 
-  // NEW: Save Firebase Installation ID (FID)
+  /// Update name and description in the public profile.
+  /// This avoids writing to the private users collection during profile editing.
+  Future<void> updateProfileDetails(
+    String uid, {
+    required String name,
+    required String status,
+  }) async {
+    _requireCurrentUser(uid);
+
+    final cleanName = name.trim();
+    final cleanStatus = status.trim();
+
+    if (cleanName.isEmpty) {
+      throw Exception('Name cannot be empty.');
+    }
+
+    if (cleanName.length > 50) {
+      throw Exception('Name cannot exceed 50 characters.');
+    }
+
+    if (cleanStatus.length > 100) {
+      throw Exception('Status cannot exceed 100 characters.');
+    }
+
+    await _publicProfiles.doc(uid).set({
+      'uid': uid,
+      'name': cleanName,
+      'status': cleanStatus,
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+  }
+
   Future<void> saveFcmInstallationId(
     String uid,
     String installationId,
@@ -134,7 +164,6 @@ class UserService {
     }, SetOptions(merge: true));
   }
 
-  // OLD: Save FCM token privately (kept for compatibility)
   Future<void> saveFcmToken(String uid, String token) async {
     if (token.trim().isEmpty) return;
 
@@ -152,10 +181,8 @@ class UserService {
     }, SetOptions(merge: true));
   }
 
-  // NEW: Update profile picture URL in public profile
   Future<void> updateProfilePhoto(String uid, String photoUrl) async {
     final user = _requireCurrentUser(uid);
-
     final cleanUrl = photoUrl.trim();
 
     if (!cleanUrl.startsWith('https://')) {
@@ -164,13 +191,12 @@ class UserService {
 
     await _ensurePublicProfile(user);
 
-    await _publicProfiles.doc(uid).update({
+    await _publicProfiles.doc(uid).set({
       'photoUrl': cleanUrl,
       'updatedAt': FieldValue.serverTimestamp(),
-    });
+    }, SetOptions(merge: true));
   }
 
-  // Ensure public profile exists before updating
   Future<void> _ensurePublicProfile(User user) async {
     final profileRef = _publicProfiles.doc(user.uid);
     final profileDoc = await profileRef.get();
@@ -180,7 +206,6 @@ class UserService {
     }
   }
 
-  // Update user's status
   Future<void> updateUserStatus(String uid, String status) async {
     final user = _requireCurrentUser(uid);
     final cleanStatus = status.trim();
@@ -191,13 +216,12 @@ class UserService {
 
     await _ensurePublicProfile(user);
 
-    await _publicProfiles.doc(uid).update({
+    await _publicProfiles.doc(uid).set({
       'status': cleanStatus,
       'updatedAt': FieldValue.serverTimestamp(),
-    });
+    }, SetOptions(merge: true));
   }
 
-  // Update online/offline status
   Future<void> updateOnlineStatus(String uid, bool isOnline) async {
     final user = _requireCurrentUser(uid);
 
@@ -212,30 +236,28 @@ class UserService {
       data['lastSeen'] = FieldValue.serverTimestamp();
     }
 
-    await _publicProfiles.doc(uid).update(data);
+    await _publicProfiles.doc(uid).set(
+      data,
+      SetOptions(merge: true),
+    );
   }
 
-  // Set user online
   Future<void> setOnline(String uid) async {
     await updateOnlineStatus(uid, true);
   }
 
-  // Set user offline
   Future<void> setOffline(String uid) async {
     await updateOnlineStatus(uid, false);
   }
 
-  // Get private user document
   Future<DocumentSnapshot<Map<String, dynamic>>> getUser(String uid) {
     return _users.doc(uid).get();
   }
 
-  // Get public profile document
   Future<DocumentSnapshot<Map<String, dynamic>>> getPublicProfile(String uid) {
     return _publicProfiles.doc(uid).get();
   }
 
-  // Search public profiles
   Stream<QuerySnapshot<Map<String, dynamic>>> searchUsers(String searchText) {
     final query = searchText.trim();
 

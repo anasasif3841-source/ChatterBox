@@ -1,24 +1,24 @@
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import '../main.dart' show themeModeProvider;
 import '../services/user_service.dart';
 import '../services/notification_service.dart';
 import 'chats_screen.dart';
 import 'users_screen.dart';
 import 'profile_screen.dart';
 
-class HomeScreen extends StatefulWidget {
+class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
 
   @override
-  State<HomeScreen> createState() => _HomeScreenState();
+  ConsumerState<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen>
+class _HomeScreenState extends ConsumerState<HomeScreen>
     with WidgetsBindingObserver {
-  final UserService _userService = UserService();
-
   final NotificationService _notificationService =
       NotificationService();
 
@@ -85,7 +85,8 @@ class _HomeScreenState extends State<HomeScreen>
     if (uid == null) return;
 
     try {
-      await _userService.updateOnlineStatus(uid, online);
+      final userService = ref.read(userServiceProvider);
+      await userService.updateOnlineStatus(uid, online);
     } catch (e) {
       debugPrint('Presence update failed: $e');
     }
@@ -112,7 +113,8 @@ class _HomeScreenState extends State<HomeScreen>
 
     try {
       if (uid != null) {
-        await _userService.updateOnlineStatus(uid, false);
+        final userService = ref.read(userServiceProvider);
+        await userService.updateOnlineStatus(uid, false);
       }
     } catch (e) {
       debugPrint('Could not update offline status: $e');
@@ -139,6 +141,18 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
+  void _changeTheme(ThemeMode mode) {
+    final controller = ref.read(themeModeProvider.notifier);
+
+    if (mode == ThemeMode.light) {
+      controller.setLightMode();
+    } else if (mode == ThemeMode.dark) {
+      controller.setDarkMode();
+    } else {
+      controller.setSystemMode();
+    }
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -147,12 +161,56 @@ class _HomeScreenState extends State<HomeScreen>
 
   @override
   Widget build(BuildContext context) {
+    final currentTheme = ref.watch(themeModeProvider);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
     return Scaffold(
       appBar: AppBar(
         title: Text(_titles[_selectedIndex]),
         backgroundColor: Colors.blue,
         foregroundColor: Colors.white,
         actions: [
+          PopupMenuButton<ThemeMode>(
+            tooltip: 'Change Theme',
+            initialValue: currentTheme,
+            icon: Icon(
+              isDark ? Icons.dark_mode : Icons.light_mode,
+            ),
+            onSelected: _changeTheme,
+            itemBuilder: (context) => const [
+              PopupMenuItem(
+                value: ThemeMode.light,
+                child: Row(
+                  children: [
+                    Icon(Icons.light_mode),
+                    SizedBox(width: 10),
+                    Text('Light Mode'),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: ThemeMode.dark,
+                child: Row(
+                  children: [
+                    Icon(Icons.dark_mode),
+                    SizedBox(width: 10),
+                    Text('Dark Mode'),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: ThemeMode.system,
+                child: Row(
+                  children: [
+                    Icon(Icons.settings_brightness),
+                    SizedBox(width: 10),
+                    Text('System Default'),
+                  ],
+                ),
+              ),
+            ],
+          ),
+
           IconButton(
             icon: _isLoggingOut
                 ? const SizedBox(

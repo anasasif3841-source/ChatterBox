@@ -3,14 +3,32 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+/// Central ChatService provider.
+/// A shared ChatService instance is used across the app.
+final chatServiceProvider = Provider<ChatService>((ref) {
+  return ChatService();
+});
 
-// Riverpod Provider for real-time user chats
+/// Real-time provider for all chats of the current user.
 final userChatsProvider =
     StreamProvider<QuerySnapshot<Map<String, dynamic>>>((ref) {
-  final chatService = ChatService();
+  final chatService = ref.watch(chatServiceProvider);
   return chatService.getUserChats();
 });
 
+/// Real-time provider for messages of a specific chat.
+final chatMessagesProvider = StreamProvider.family<
+    QuerySnapshot<Map<String, dynamic>>, String>((ref, chatId) {
+  final chatService = ref.watch(chatServiceProvider);
+  return chatService.getMessages(chatId);
+});
+
+/// Real-time provider for typing status of a specific chat.
+final chatTypingStatusProvider = StreamProvider.family<
+    DocumentSnapshot<Map<String, dynamic>>, String>((ref, chatId) {
+  final chatService = ref.watch(chatServiceProvider);
+  return chatService.getTypingStatus(chatId);
+});
 
 class ChatService {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;

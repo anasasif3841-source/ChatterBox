@@ -1,5 +1,6 @@
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:image_picker/image_picker.dart';
@@ -7,23 +8,30 @@ import 'package:image_picker/image_picker.dart';
 import '../services/user_service.dart';
 import '../services/cloudinary_service.dart';
 
-class ProfileScreen extends StatefulWidget {
+/// Real-time public profile using Riverpod.
+final profileDataProvider =
+    StreamProvider.family<DocumentSnapshot<Map<String, dynamic>>, String>(
+  (ref, uid) {
+    return FirebaseFirestore.instance
+        .collection('publicProfiles')
+        .doc(uid)
+        .snapshots();
+  },
+);
+
+class ProfileScreen extends ConsumerStatefulWidget {
   const ProfileScreen({super.key});
 
   @override
-  State<ProfileScreen> createState() => _ProfileScreenState();
+  ConsumerState<ProfileScreen> createState() => _ProfileScreenState();
 }
 
-class _ProfileScreenState extends State<ProfileScreen> {
-  final UserService _userService = UserService();
+class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   final CloudinaryService _cloudinaryService = CloudinaryService();
   final ImagePicker _imagePicker = ImagePicker();
 
-  final TextEditingController _nameController =
-      TextEditingController();
-
-  final TextEditingController _statusController =
-      TextEditingController();
+  final TextEditingController _nameController = TextEditingController();
+  final TextEditingController _statusController = TextEditingController();
 
   final String? _uid = FirebaseAuth.instance.currentUser?.uid;
 
@@ -43,14 +51,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (_controllersLoaded) return;
 
     _nameController.text = data['name']?.toString() ?? '';
-
-    _statusController.text = data['status']?.toString() ??
-        'Hey there! I am using ChatterBox.';
+    _statusController.text =
+        data['status']?.toString() ?? 'Hey there! I am using ChatterBox.';
 
     _controllersLoaded = true;
   }
 
-  // NEW: Select and upload profile picture
   Future<void> _changeProfilePicture() async {
     if (_uid == null || _isUploadingPhoto) return;
 
@@ -63,6 +69,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
       if (selectedImage == null) return;
 
+      if (!mounted) return;
       setState(() {
         _isUploadingPhoto = true;
       });
@@ -75,22 +82,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
       );
 
       final user = FirebaseAuth.instance.currentUser;
-
       if (user == null) {
         throw Exception('User is not logged in.');
       }
 
-      // Update Firebase Auth profile photo
       await user.updatePhotoURL(photoUrl);
 
-      // Save URL in public Firestore profile
-      await _userService.updateProfilePhoto(
-        _uid,
-        photoUrl,
-      );
+      final userService = ref.read(userServiceProvider);
+      await userService.updateProfilePhoto(_uid, photoUrl);
 
       if (!mounted) return;
-
       _showMessage('Profile picture updated successfully.');
     } catch (e) {
       _showMessage('Profile picture upload failed: $e');
@@ -130,27 +131,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     try {
       final user = FirebaseAuth.instance.currentUser;
-
-      if (user == null) {
+      if (user == null || user.uid != _uid) {
         throw Exception('User is not logged in.');
       }
 
+      final userService = ref.read(userServiceProvider);
+
+      // Update Firebase Authentication display name.
       await user.updateDisplayName(name);
 
-      await _userService.saveUserProfile(
-        user,
-        name: name,
-      );
-
-      await _userService.updateUserStatus(
+      // Update name and status in public profile using the new service method.
+      await userService.updateProfileDetails(
         _uid,
-        status,
+        name: name,
+        status: status,
       );
 
       if (!mounted) return;
 
       setState(() {
         _isEditing = false;
+        _controllersLoaded = true;
       });
 
       _showMessage('Profile updated successfully.');
@@ -206,6 +207,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
       );
     }
 
+    final profileAsync = ref.watch(profileDataProvider(_uid));
+
     return Scaffold(
       appBar: AppBar(
         title: const Text(
@@ -227,39 +230,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
         ],
       ),
-
-      // Read public profile instead of private users collection
-      body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-        stream: FirebaseFirestore.instance
-            .collection('publicProfiles')
-            .doc(_uid)
-            .snapshots(),
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return const Center(
-              child: Text('Unable to load profile.'),
-            );
-          }
-
-          if (!snapshot.hasData) {
-            return const Center(
-              child: CircularProgressIndicator(),
-            );
-          }
-
-          if (!snapshot.data!.exists) {
+      body: profileAsync.when(
+        loading: () => const Center(
+          child: CircularProgressIndicator(),
+        ),
+        error: (error, stackTrace) => const Center(
+          child: Text('Unable to load profile.'),
+        ),
+        data: (snapshot) {
+          if (!snapshot.exists) {
             return const Center(
               child: Text('Profile not found.'),
             );
           }
 
-          final data = snapshot.data!.data()!;
-
+          final data = snapshot.data()!;
           _loadControllers(data);
 
           final name = data['name']?.toString() ?? 'User';
-          final email =
-              FirebaseAuth.instance.currentUser?.email ?? '';
+          final email = FirebaseAuth.instance.currentUser?.email ?? '';
           final isOnline = data['isOnline'] == true;
           final photoUrl = data['photoUrl']?.toString() ?? '';
 
@@ -268,7 +257,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
             children: [
               const SizedBox(height: 20),
 
-              // Profile picture with change button
               Center(
                 child: Stack(
                   alignment: Alignment.bottomRight,
@@ -276,9 +264,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     CircleAvatar(
                       radius: 58,
                       backgroundColor: Colors.blue.shade100,
-                      backgroundImage: photoUrl.isNotEmpty
-                          ? NetworkImage(photoUrl)
-                          : null,
+                      backgroundImage:
+                          photoUrl.isNotEmpty ? NetworkImage(photoUrl) : null,
                       child: photoUrl.isEmpty
                           ? const Icon(
                               Icons.person,
@@ -287,7 +274,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             )
                           : null,
                     ),
-
                     Positioned(
                       bottom: 0,
                       right: 0,
@@ -323,9 +309,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
               Center(
                 child: TextButton.icon(
-                  onPressed: _isUploadingPhoto
-                      ? null
-                      : _changeProfilePicture,
+                  onPressed:
+                      _isUploadingPhoto ? null : _changeProfilePicture,
                   icon: const Icon(Icons.photo_camera),
                   label: Text(
                     _isUploadingPhoto
@@ -464,8 +449,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
-                    data['status']?.toString() ??
-                        'No status available.',
+                    data['status']?.toString() ?? 'No status available.',
                     style: const TextStyle(fontSize: 15),
                   ),
                 ),

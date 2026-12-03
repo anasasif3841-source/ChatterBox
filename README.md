@@ -35,14 +35,14 @@ ChatterBox is a real-time messaging application built with Flutter and Firebase.
 - Select images from the device.
 - Preview selected images before sending.
 
-**Note:** Image upload and sending are not fully implemented because Firebase Storage requires the paid Blaze plan for this project.
+.
 
 ### Push Notifications
 - Firebase Cloud Messaging integration.
 - FCM token registration and storage in Firestore.
 - Notification handling code.
 
-**Note:** Automatic notifications for new messages require a backend service, such as Firebase Cloud Functions. This functionality is not fully deployed on the Firebase Spark free plan.
+
 
 ## Technology Stack
 
@@ -75,12 +75,13 @@ lib/
 │
 └── services/
     ├── chat_service.dart
+    ├── cloudinary_service.dart
     ├── user_service.dart
+    ├── firebase_option.dart
+    ├── main.dart
     └── notification_service.dart
 
-web/
-└── firebase-messaging-sw.js
-```
+.....
 
 ## Firebase Database Structure
 
@@ -209,13 +210,7 @@ build/app/outputs/flutter-apk/app-release.apk
 - Group administration permissions are controlled through Firestore rules.
 - Never upload private service account keys or other secret credentials to GitHub.
 
-## Future Improvements
 
-- Complete image upload and sharing.
-- Deploy a backend for automatic push notifications.
-- Improve notification navigation.
-- Complete final testing on Android devices.
-- Add further user interface improvements.
 
 ## Firestore Security Rules Testing
 
@@ -246,11 +241,12 @@ All six automated tests completed successfully.
 ### Security Test Evidence
 
 ![Firestore Security Tests](screenshots/firestore-tests.png)
+
 ## 🎥 Demo Video
 
 Watch the 2–3 minute demonstration of ChatterBox:
 
-[▶ Watch ChatterBox Demo Video](https://drive.google.com/file/d/1ioEAd5Q9vbOGzyN0HnAxt2hzqlmvWu_u/view?usp=sharing)
+[▶ Watch ChatterBox Demo Video](https://drive.google.com/file/d/1ZvEee4nsLe-u_CX-aeEX1TuqzWRKOFWS/view?usp=sharing)
 ## Author
 
 **Muhammad Anas**

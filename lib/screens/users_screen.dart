@@ -1,5 +1,6 @@
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
@@ -7,17 +8,21 @@ import '../services/user_service.dart';
 import '../services/chat_service.dart';
 import 'chat_screen.dart';
 
-class UsersScreen extends StatefulWidget {
+/// Real-time users search using the shared UserService provider.
+final usersScreenSearchProvider = StreamProvider.family<
+    QuerySnapshot<Map<String, dynamic>>, String>((ref, searchText) {
+  final userService = ref.watch(userServiceProvider);
+  return userService.searchUsers(searchText);
+});
+
+class UsersScreen extends ConsumerStatefulWidget {
   const UsersScreen({super.key});
 
   @override
-  State<UsersScreen> createState() => _UsersScreenState();
+  ConsumerState<UsersScreen> createState() => _UsersScreenState();
 }
 
-class _UsersScreenState extends State<UsersScreen> {
-  final UserService _userService = UserService();
-  final ChatService _chatService = ChatService();
-
+class _UsersScreenState extends ConsumerState<UsersScreen> {
   final TextEditingController _searchController =
       TextEditingController();
 
@@ -38,7 +43,8 @@ class _UsersScreenState extends State<UsersScreen> {
     });
 
     try {
-      final chatId = await _chatService.createPrivateChat(userId);
+      final chatService = ref.read(chatServiceProvider);
+      final chatId = await chatService.createPrivateChat(userId);
 
       if (!mounted) return;
 
@@ -120,6 +126,10 @@ class _UsersScreenState extends State<UsersScreen> {
     final currentUserId =
         FirebaseAuth.instance.currentUser?.uid;
 
+    // Riverpod watches the users search stream.
+    final usersAsync =
+        ref.watch(usersScreenSearchProvider(searchText));
+
     return Scaffold(
       appBar: AppBar(
         title: const Text(
@@ -178,24 +188,19 @@ class _UsersScreenState extends State<UsersScreen> {
             ),
           ),
           Expanded(
-            child: StreamBuilder<
-                QuerySnapshot<Map<String, dynamic>>>(
-              stream: _userService.searchUsers(searchText),
-              builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  return const Center(
-                    child: Text('Unable to load users.'),
-                  );
-                }
-
-                if (snapshot.connectionState ==
-                    ConnectionState.waiting) {
-                  return const Center(
-                    child: CircularProgressIndicator(),
-                  );
-                }
-
-                final users = snapshot.data?.docs ?? [];
+            child: usersAsync.when(
+              loading: () {
+                return const Center(
+                  child: CircularProgressIndicator(),
+                );
+              },
+              error: (error, stackTrace) {
+                return const Center(
+                  child: Text('Unable to load users.'),
+                );
+              },
+              data: (snapshot) {
+                final users = snapshot.docs;
 
                 final otherUsers = users
                     .where((doc) => doc.id != currentUserId)
